@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 enum AuthTransport { bearer, cookie }
 
 /// Environment configuration. Endpoint paths live in [AppEndpoints].

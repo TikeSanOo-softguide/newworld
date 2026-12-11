@@ -13,8 +13,7 @@ const smallRoadColumns = 14;
 const secondBigRoadRows = 3;
 const secondBigRoadColumns = 13;
 
-/// Bead cells are 32 px wide by 28 px tall in the lobby reference.
-/// Big-road and derived cells are half of that on both axes.
+/// Detail-page bead cells retain the original 32:28 proportions.
 const listRoadCellHeightOverWidth = 28 / 32;
 
 /// Gap between the bead plate and the Big Road on the list page, as a
@@ -22,16 +21,16 @@ const listRoadCellHeightOverWidth = 28 / 32;
 const listRoadGapOverBeadCell = 17 / 90;
 
 /// White space between a board edge and its grid lines, in bead-cell widths.
-/// The facing margins are the gutter between the bead plate and the big road,
-/// about one fifth of a bead cell, matching the reference.
-const detailBoardMarginOverBeadCell = 0.10;
+/// This is about 3px on a 505px-wide board; facing margins also form the
+/// gutter between the bead plate and the big road.
+const detailBoardMarginOverBeadCell = 0.12;
 
 /// Extra space between the two boards, beyond each board's inner margin.
-const detailBoardGapOverBeadCell = 0.0;
+const detailBoardGapOverBeadCell = 0.04;
 
 /// Small white gap between the big road and the derived roads, in bead-cell
-/// widths. About 4 px on a 1024-wide board. List and detail share it.
-const detailSectionGapOverBeadCell = 0.08;
+/// widths. About 0.5 px on a 1024-wide board. List and detail share it.
+const detailSectionGapOverBeadCell = 0.05;
 
 /// Spacing of one roadmap board. List and detail share it.
 class RoadmapBoardSpacing {
@@ -39,16 +38,25 @@ class RoadmapBoardSpacing {
     this.marginOverBeadCell = 0,
     this.boardGapOverBeadCell = listRoadGapOverBeadCell,
     this.sectionGapOverBeadCell = 0,
+    this.beadCellHeightOverWidth = listRoadCellHeightOverWidth,
   });
 
   final double marginOverBeadCell;
   final double boardGapOverBeadCell;
   final double sectionGapOverBeadCell;
+  final double beadCellHeightOverWidth;
 
   static const detail = RoadmapBoardSpacing(
     marginOverBeadCell: detailBoardMarginOverBeadCell,
     boardGapOverBeadCell: detailBoardGapOverBeadCell,
     sectionGapOverBeadCell: detailSectionGapOverBeadCell,
+  );
+
+  static const lobbyList = RoadmapBoardSpacing(
+    marginOverBeadCell: detailBoardMarginOverBeadCell,
+    boardGapOverBeadCell: detailBoardGapOverBeadCell,
+    sectionGapOverBeadCell: detailSectionGapOverBeadCell,
+    beadCellHeightOverWidth: 1,
   );
 
   double beadCellWidth(double width) {
@@ -67,11 +75,9 @@ class RoadmapBoardSpacing {
   double sectionGap(double beadCellWidth) =>
       sectionGapOverBeadCell * beadCellWidth;
 
-  /// Big-road and derived cells stay half as wide as a bead. Their height
-  /// gives up [sectionGap] so the right column matches the bead plate.
+  /// Road cells stay half as wide as a bead and fill the bead plate height.
   double rightHeightOverWidth(double beadCellWidth) {
-    final gridHeight =
-        beadCellWidth * listRoadCellHeightOverWidth * beadPlateRows;
+    final gridHeight = beadCellWidth * beadCellHeightOverWidth * beadPlateRows;
     final halfRows = bigRoadRows + bigEyeBoyRows + smallRoadRows;
     final cellHeight = (gridHeight - sectionGap(beadCellWidth)) / halfRows;
     return cellHeight / (beadCellWidth / 2);
@@ -79,8 +85,7 @@ class RoadmapBoardSpacing {
 
   double height(double width) {
     final bead = beadCellWidth(width);
-    return margin(bead) * 2 +
-        bead * listRoadCellHeightOverWidth * beadPlateRows;
+    return margin(bead) * 2 + bead * beadCellHeightOverWidth * beadPlateRows;
   }
 }
 

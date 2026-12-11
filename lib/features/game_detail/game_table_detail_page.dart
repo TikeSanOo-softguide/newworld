@@ -13,15 +13,19 @@ import '../../core/router/app_router.dart';
 import '../../core/storage/local_storage.dart';
 import '../../core/storage/secure_storage.dart';
 import '../auth/auth_service.dart';
+import '../lobby/desk_name.dart';
 import '../lobby/lobby_repository.dart';
 import '../lobby/models/lobby_round_result.dart';
 import '../lobby/realtime/desk_betting_clock.dart';
 import '../lobby/realtime/live_table_events.dart';
 import '../lobby/realtime/lobby_socket_service.dart';
+import '../lobby/realtime/monotonic_clock.dart';
+import '../lobby/supported_desk_ids.dart';
 import 'desk_result_indicators.dart';
 import 'detail_status_notice.dart';
 import 'detail_sync_buffer.dart';
 import 'detail_amount_format.dart';
+import '../auth/no_bet_auto_logout_watcher.dart';
 import 'round_badge.dart';
 import '../preload/lobby_preload.dart';
 import 'baccarat_detail_models.dart';
@@ -101,6 +105,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   List<int> _displayChipDenominations = const [];
   Map<int, num> _pendingBets = {};
   int? _pendingRoundId;
+  int _askRoadClearSignal = 0;
   bool _repeating = false;
   final Map<int, _StakeMemory> _stakeMemory = {};
   bool _cameraMenuOpen = false;
@@ -110,7 +115,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   bool _tablePanelOpen = false;
   int? _switchingDeskId;
   String? _switchingLabel;
-  final Map<int, _PanelClock> _panelClocks = {};
+  final Map<int, DeskCountdown> _deskCountdowns = {};
   final DetailOrientationLock _orientation = DetailOrientationLock();
   final GlobalKey _cameraSurfaceKey = GlobalKey();
   bool _soundEnabled = true;
@@ -133,10 +138,19 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   bool _submitting = false;
   int? _submittingResultId;
   bool _canceling = false;
+  bool _openingBettingReport = false;
   bool _betsLoaded = false;
   bool _hasSeenSocketConnection = false;
   bool _socketWasLost = false;
+  bool _checkingSocketAuthentication = false;
   bool _refreshingLiveData = false;
+  bool _panelClocksNeedResync = false;
+  bool _countdownsPaused = false;
+  late final MonotonicClock _monotonicClock = ref.read(monotonicClockProvider);
+  late final DeskCountdownTicker _countdownTicker = DeskCountdownTicker(
+    onTick: _tickCountdowns,
+  );
+  final Map<int, int> _countdownRevisions = {};
   String? _error;
   String? _socketError;
   String? _betsError;
@@ -198,6 +212,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   void dispose() {
     if (_orientation.landscape) unawaited(_orientation.restorePortrait());
     _statusPhraseTimer?.cancel();
+    _countdownTicker.dispose();
     _crossDesk.dispose();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_resultSubscription?.cancel());
@@ -305,6 +320,25 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         status: status.status,
         remainingSeconds: status.remainingSeconds,
       );
+      final clockNow = _monotonicClock.elapsed;
+      final previousCountdown = _deskCountdowns[requestedDeskId];
+      final countdown = DeskCountdown.synchronize(
+        previous: previousCountdown,
+        deskId: requestedDeskId,
+        status: _clock.status ?? status.status,
+        remainingSeconds: _clock.remainingSeconds,
+        synchronizedAt: clockNow,
+        configuredDuration: desk.bettingSeconds,
+        sessionId: desk.sessionId,
+        roundId: desk.lastRoundId,
+        bettingStarted:
+            previousCountdown?.status != null &&
+            previousCountdown?.status != 'betting' &&
+            status.status == 'betting',
+      );
+      _deskCountdowns[requestedDeskId] = countdown;
+      _countdownRevisions[requestedDeskId] =
+          (_countdownRevisions[requestedDeskId] ?? 0) + 1;
       final phrase = _phrases.onHttp(
         status: _clock.status ?? status.status,
         seconds: _clock.remainingSeconds,
@@ -340,7 +374,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         _options = options;
         _roundStatus = BaccaratRoundStatus(
           status: _clock.status ?? status.status,
-          remainingSeconds: _clock.remainingSeconds,
+          remainingSeconds: countdown.remainingAt(clockNow),
         );
         if (!showHand) _cardSnapshot = null;
         if (applyLoadedBalance) {
@@ -361,6 +395,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           _clearStagedBets();
         }
       });
+      ref.read(noBetAutoLogoutWatcherProvider.notifier).setActiveDesk(_deskId);
+      _syncCountdownTicker();
       if (phrase != null) _armStatusPhrase();
       _announceLoadedClock(
         status: _clock.status ?? status.status,
@@ -482,17 +518,23 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       }
     } on FormatException catch (error) {
       dropStake();
-      if (mounted && _syncGate.isCurrent(activeGeneration) && _deskId == deskId) {
+      if (mounted &&
+          _syncGate.isCurrent(activeGeneration) &&
+          _deskId == deskId) {
         setState(() => _betsError = error.message);
       }
     } on TimeoutException {
       dropStake();
-      if (mounted && _syncGate.isCurrent(activeGeneration) && _deskId == deskId) {
+      if (mounted &&
+          _syncGate.isCurrent(activeGeneration) &&
+          _deskId == deskId) {
         setState(() => _betsError = '读取本局投注超时');
       }
     } on http.ClientException {
       dropStake();
-      if (mounted && _syncGate.isCurrent(activeGeneration) && _deskId == deskId) {
+      if (mounted &&
+          _syncGate.isCurrent(activeGeneration) &&
+          _deskId == deskId) {
         setState(() => _betsError = '无法读取本局投注');
       }
     } finally {
@@ -532,22 +574,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   void _connectSharedSocket(String token) {
     final snapshot = ref.read(lobbyPreloadProvider);
-    final deskIds = <int>{_deskId};
-    final gamesById = {
-      for (final game in snapshot.games)
-        if (_asInt(game['id']) != null)
-          _asInt(game['id'])!: game['type']?.toString().toUpperCase(),
-    };
-    for (final desk in snapshot.desks) {
-      final id = _asInt(desk['id']);
-      final game = desk['game'];
-      final gameType = game is Map
-          ? game['type']?.toString().toUpperCase()
-          : gamesById[_asInt(desk['game_id'])];
-      if (id != null && (gameType == 'BACCARAT' || gameType == 'LONGHU')) {
-        deskIds.add(id);
-      }
-    }
+    final deskIds = supportedLobbyDeskIds(snapshot, activeDeskId: _deskId);
     _socket.connect(token: token, deskIds: deskIds);
   }
 
@@ -558,6 +585,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _announceOtherDesk(result);
       return;
     }
+    setState(() => _askRoadClearSignal++);
     if (_holdLiveEvents) {
       _syncBuffer.addResult(result);
       return;
@@ -930,15 +958,62 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   void _onSocketStatus(LobbySocketStatus status) {
     if (!mounted) return;
-    setState(() => _socketError = status.connected ? null : status.error);
+    setState(() {
+      _socketError = status.connected
+          ? null
+          : status.authenticationFailed
+          ? '身份验证失败，请重新登录'
+          : status.error;
+    });
     if (status.connected) {
       if (_hasSeenSocketConnection && _socketWasLost) {
         _socketWasLost = false;
+        _panelClocksNeedResync = true;
         unawaited(_refreshLiveData());
       }
       _hasSeenSocketConnection = true;
     } else if (_hasSeenSocketConnection) {
       _socketWasLost = true;
+    }
+    if (status.authenticationFailed) {
+      unawaited(_verifySocketAuthentication());
+    }
+  }
+
+  Future<void> _verifySocketAuthentication() async {
+    if (_checkingSocketAuthentication || !mounted) return;
+    _checkingSocketAuthentication = true;
+    try {
+      final token = await _storage.getAuthToken();
+      if (token == null || token.isEmpty) {
+        await ref.read(authServiceProvider).logout();
+        if (mounted) context.go(AppRoutes.login);
+        return;
+      }
+      await _lobby.verify(token);
+      if (mounted) {
+        setState(() => _socketError = '身份验证失败，请重新登录');
+      }
+    } on ApiException catch (error) {
+      if (error.code == 'SESSION_SUPERSEDED' ||
+          error.statusCode == 401 ||
+          error.statusCode == 403) {
+        await _handleAuthError(error);
+      } else if (mounted) {
+        setState(() => _socketError = '无法验证实时连接，请稍后重试');
+      }
+    } on TimeoutException {
+      if (mounted) setState(() => _socketError = '实时连接身份验证超时');
+    } on http.ClientException {
+      if (mounted) setState(() => _socketError = '无法验证实时连接');
+    } catch (error) {
+      debugPrint(
+        '[BaccaratDetail] socket authentication verification failed: '
+        '${error.runtimeType}',
+      );
+      if (mounted) setState(() => _socketError = '无法读取登录凭证');
+    } finally {
+      _checkingSocketAuthentication = false;
     }
   }
 
@@ -949,6 +1024,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _rememberPanelClock(update);
       if (_tablePanelOpen) setState(() {});
       return;
+    }
+    if (update is LobbyDeskSessionFinished) {
+      setState(() => _askRoadClearSignal++);
     }
     if (_holdLiveEvents) {
       if (update is LobbyDeskTimerUpdate) {
@@ -965,21 +1043,44 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _applyDeskUpdate(update);
   }
 
-  void _applyDeskUpdate(LobbyDeskUpdate update) {
+  void _applyDeskUpdate(
+    LobbyDeskUpdate update, {
+    bool allowTimerIncrease = true,
+  }) {
     if (update is LobbyDeskTimerUpdate) {
       final countdownStarting =
-          _clock.acceptNextTimer && update.remainingSeconds > 0;
-      final next = _clock.applyTimer(update.remainingSeconds);
+          _deskCountdowns[_deskId]?.awaitingRoundTimer == true &&
+          update.remainingSeconds > 0;
+      final next = _clock.applyTimer(
+        update.remainingSeconds,
+        allowIncrease: allowTimerIncrease,
+      );
       if (next == null) return;
-      final phrase = _phrases.onTimer(next.remainingSeconds);
-      final reachedZero = next.remainingSeconds == 0;
+      final clockNow = _monotonicClock.elapsed;
+      final countdown = DeskCountdown.synchronize(
+        previous: _deskCountdowns[_deskId],
+        deskId: _deskId,
+        status: next.status ?? 'betting',
+        remainingSeconds: next.remainingSeconds,
+        synchronizedAt: clockNow,
+        configuredDuration: _desk?.bettingSeconds ?? 0,
+        sessionId: _desk?.sessionId,
+        roundId: _desk?.lastRoundId,
+      );
+      final displayedSeconds = countdown.remainingAt(clockNow);
+      final phrase = _phrases.onTimer(displayedSeconds);
+      final reachedZero = displayedSeconds == 0;
+      final predictionExpired = reachedZero && _clock.remainingSeconds > 0;
       if (reachedZero) _statusPhraseTimer?.cancel();
+      _deskCountdowns[_deskId] = countdown;
+      _countdownRevisions[_deskId] = (_countdownRevisions[_deskId] ?? 0) + 1;
       setState(() {
         _clock = next;
         _roundStatus = BaccaratRoundStatus(
           status: next.status ?? 'betting',
-          remainingSeconds: next.remainingSeconds,
+          remainingSeconds: displayedSeconds,
         );
+        if (predictionExpired) _askRoadClearSignal++;
         if (reachedZero) {
           _statusPhrase = null;
         } else if (phrase != null) {
@@ -989,30 +1090,48 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           _cardSnapshot = null;
         }
       });
+      _syncCountdownTicker();
       if (phrase != null && !reachedZero) _armStatusPhrase();
       _playVoice(
         _voices.onTimer(
           status: next.status ?? 'betting',
-          seconds: next.remainingSeconds,
+          seconds: displayedSeconds,
         ),
       );
     } else if (update is LobbyDeskStatusUpdate) {
       final previousStatus = _clock.status ?? _roundStatus?.status;
+      final statusChanged = previousStatus != update.status;
       final awaitingCountdown = _clock.isBetting && _clock.acceptNextTimer;
       final next = _clock.applyStatus(update.status);
       final phrase = _phrases.onStatus(
         update.status,
         awaitingCountdown: awaitingCountdown,
       );
+      final clockNow = _monotonicClock.elapsed;
+      final countdown = DeskCountdown.synchronize(
+        previous: _deskCountdowns[_deskId],
+        deskId: _deskId,
+        status: next.status ?? update.status,
+        remainingSeconds: next.remainingSeconds,
+        synchronizedAt: clockNow,
+        configuredDuration: _desk?.bettingSeconds ?? 0,
+        sessionId: _desk?.sessionId,
+        roundId: _desk?.lastRoundId,
+        bettingStarted: update.status == 'betting' && statusChanged,
+      );
+      _deskCountdowns[_deskId] = countdown;
+      _countdownRevisions[_deskId] = (_countdownRevisions[_deskId] ?? 0) + 1;
       setState(() {
         _clock = next;
         _roundStatus = BaccaratRoundStatus(
           status: next.status ?? update.status,
-          remainingSeconds: next.remainingSeconds,
+          remainingSeconds: countdown.remainingAt(clockNow),
         );
+        if (statusChanged) _askRoadClearSignal++;
         if (phrase != null) _statusPhrase = phrase;
         if (update.status == 'betting') _roundPill = null;
       });
+      _syncCountdownTicker();
       if (update.status == 'finished') {
         final roundId = _desk?.lastRoundId;
         if (roundId != null) {
@@ -1108,6 +1227,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           if (seconds == null) return;
           _applyDeskUpdate(
             LobbyDeskTimerUpdate(deskId: _deskId, remainingSeconds: seconds),
+            allowTimerIncrease: false,
           );
         case SyncEventKind.status:
           final status = event.status;
@@ -1139,12 +1259,21 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _pauseCountdowns();
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       unawaited(_voicePlayback.stop());
     }
-    if (state != AppLifecycleState.resumed || _token == null) return;
+    if (state != AppLifecycleState.resumed) return;
+    _resumeCountdowns();
+    if (_token == null) return;
+    _panelClocksNeedResync = true;
     if (!_socket.connected) _connectSharedSocket(_token!);
     unawaited(_refreshLiveData());
   }
@@ -1155,6 +1284,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     try {
       await _loadDetail(showLoading: false);
       await _refreshOtherStakeMarks();
+      if (_tablePanelOpen) {
+        await _refreshPanelClocks(refreshAll: true);
+      } else {
+        _panelClocksNeedResync = true;
+      }
     } finally {
       _refreshingLiveData = false;
     }
@@ -1279,44 +1413,188 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _rememberPanelClock(LobbyDeskUpdate update) {
-    final clock = _panelClocks.putIfAbsent(update.deskId, _PanelClock.new);
+    final previous = _deskCountdowns[update.deskId];
+    final desk = _preloadedDesk(update.deskId);
+    final session = desk?['session'];
+    final round = desk?['last_round'];
+    final now = _monotonicClock.elapsed;
+    late String? status;
+    late int seconds;
+    var bettingStarted = false;
     if (update is LobbyDeskTimerUpdate) {
-      final seconds = update.remainingSeconds.clamp(0, 3600);
-      clock.status ??= 'betting';
-      if (seconds > clock.window) clock.window = seconds;
-      clock.seconds = seconds;
+      if (previous?.status != null && previous?.status != 'betting') return;
+      status = previous?.status ?? 'betting';
+      seconds = update.remainingSeconds;
     } else if (update is LobbyDeskStatusUpdate) {
-      clock.status = update.status;
-      if (update.status != 'betting') {
-        clock.seconds = 0;
-        clock.window = 0;
-      }
+      status = update.status;
+      seconds = update.status == 'betting'
+          ? previous?.remainingAt(now) ?? 0
+          : 0;
+      bettingStarted =
+          update.status == 'betting' && previous?.status != 'betting';
+    } else {
+      return;
     }
+    _deskCountdowns[update.deskId] = DeskCountdown.synchronize(
+      previous: previous,
+      deskId: update.deskId,
+      status: status,
+      remainingSeconds: seconds,
+      synchronizedAt: now,
+      configuredDuration: update.deskId == _deskId
+          ? _desk?.bettingSeconds ?? 0
+          : _asInt(desk?['online_betting_count_down']) ?? 0,
+      sessionId: update.deskId == _deskId
+          ? _desk?.sessionId
+          : session is Map
+          ? _asInt(session['id'])
+          : null,
+      roundId: update.deskId == _deskId
+          ? _desk?.lastRoundId
+          : round is Map
+          ? _asInt(round['id'])
+          : null,
+      bettingStarted: bettingStarted,
+    );
+    _countdownRevisions[update.deskId] =
+        (_countdownRevisions[update.deskId] ?? 0) + 1;
+    _syncCountdownTicker();
   }
 
   DeskListClock? _clockForDesk(int id) {
-    if (id == _deskId) {
-      final status = _roundStatus?.status;
-      final seconds = _roundStatus?.remainingSeconds ?? 0;
-      final window = _desk?.bettingSeconds ?? 0;
-      return DeskListClock(
-        status: status,
-        remainingSeconds: seconds,
-        bettingSeconds: window > 0 ? window : seconds,
-      );
-    }
-    final clock = _panelClocks[id];
+    final clock = _deskCountdowns[id];
     if (clock == null) return null;
     return DeskListClock(
       status: clock.status,
-      remainingSeconds: clock.seconds,
-      bettingSeconds: clock.window,
+      remainingSeconds: clock.remainingAt(_monotonicClock.elapsed),
+      bettingSeconds: clock.initialBettingDuration,
     );
   }
 
   void _openTablePanel() {
     if (_switchingDeskId != null) return;
     setState(() => _tablePanelOpen = true);
+    _syncCountdownTicker();
+    unawaited(_refreshPanelClocks(refreshAll: _panelClocksNeedResync));
+  }
+
+  Map<String, dynamic>? _preloadedDesk(int deskId) {
+    for (final desk in ref.read(lobbyPreloadProvider).desks) {
+      if (_asInt(desk['id']) == deskId) return desk;
+    }
+    return null;
+  }
+
+  Future<void> _refreshPanelClocks({bool refreshAll = false}) async {
+    final token = _token;
+    if (!mounted || !_tablePanelOpen || token == null) return;
+    final desks = _availableBaccaratDesks(ref.read(lobbyPreloadProvider));
+    var failed = false;
+    await Future.wait(
+      desks.map((desk) async {
+        final id = _asInt(desk['id']);
+        if (id == null ||
+            id == _deskId ||
+            (!refreshAll && _deskCountdowns.containsKey(id))) {
+          return;
+        }
+        final revision = _countdownRevisions[id] ?? 0;
+        try {
+          final response = await _lobby.lastRoundStatus(id, token);
+          if (!mounted || (_countdownRevisions[id] ?? 0) != revision) return;
+          final data = response['data'];
+          if (data is! Map) {
+            throw const FormatException('桌台状态响应缺少 data');
+          }
+          final lastRound = data['lastRound'];
+          final session = desk['session'];
+          final rowRound = desk['last_round'];
+          final previous = _deskCountdowns[id];
+          final next = DeskCountdown.synchronize(
+            previous: previous,
+            deskId: id,
+            status: lastRound is Map ? lastRound['status']?.toString() : null,
+            remainingSeconds: _asInt(data['remaining_seconds']) ?? 0,
+            synchronizedAt: _monotonicClock.elapsed,
+            configuredDuration: _asInt(desk['online_betting_count_down']) ?? 0,
+            sessionId: session is Map ? _asInt(session['id']) : null,
+            roundId:
+                (lastRound is Map ? _asInt(lastRound['id']) : null) ??
+                (rowRound is Map ? _asInt(rowRound['id']) : null),
+            bettingStarted:
+                previous?.status != null &&
+                previous?.status != 'betting' &&
+                lastRound is Map &&
+                lastRound['status'] == 'betting',
+          );
+          _deskCountdowns[id] = next;
+          _countdownRevisions[id] = revision + 1;
+        } catch (error) {
+          failed = true;
+          debugPrint('[GameTableDetail] desk $id timer resync failed: $error');
+        }
+      }),
+    );
+    if (mounted) {
+      setState(() {
+        if (failed) _socketError = '桌台倒计时同步失败';
+      });
+      if (!failed) _panelClocksNeedResync = false;
+      _syncCountdownTicker();
+    }
+  }
+
+  void _tickCountdowns() {
+    if (!mounted || _countdownsPaused) return;
+    final now = _monotonicClock.elapsed;
+    final current = _deskCountdowns[_deskId];
+    final currentHasCountdown =
+        current != null &&
+        current.status == 'betting' &&
+        current.synchronizedRemaining > 0;
+    final panelHasCountdown =
+        _tablePanelOpen &&
+        _deskCountdowns.values.any(
+          (clock) =>
+              clock.status == 'betting' && clock.synchronizedRemaining > 0,
+        );
+    final hasCountdown = currentHasCountdown || panelHasCountdown;
+    if (!hasCountdown) {
+      _syncCountdownTicker();
+      return;
+    }
+    setState(() {
+      if (current != null) {
+        _roundStatus = BaccaratRoundStatus(
+          status: current.status ?? _roundStatus?.status ?? 'active',
+          remainingSeconds: current.remainingAt(now),
+        );
+      }
+    });
+    _syncCountdownTicker();
+  }
+
+  void _syncCountdownTicker() {
+    final now = _monotonicClock.elapsed;
+    final active =
+        _deskCountdowns[_deskId]?.isActiveAt(now) == true ||
+        (_tablePanelOpen &&
+            _deskCountdowns.values.any((clock) => clock.isActiveAt(now)));
+    if (_countdownsPaused || !active) {
+      _countdownTicker.stop();
+    } else {
+      _countdownTicker.start();
+    }
+  }
+
+  void _pauseCountdowns() {
+    _countdownsPaused = true;
+    _countdownTicker.stop();
+  }
+
+  void _resumeCountdowns() {
+    _countdownsPaused = false;
+    _syncCountdownTicker();
   }
 
   Future<void> _selectDesk(Map<String, dynamic> desk) async {
@@ -1333,21 +1611,23 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     final id = _asInt(desk['id'])!;
     setState(() {
       _tablePanelOpen = false;
+      _limitsOpen = false;
+      _askRoadClearSignal++;
       _switchingDeskId = id;
       _switchingLabel = deskSwitchName(desk);
     });
     await _loadDetail(showLoading: false, switchToDeskId: id);
   }
 
-  void _placeBet(BaccaratResultOption option) {
+  bool _placeBet(BaccaratResultOption option) {
     final selectedChip = ref.read(selectedChipProvider);
-    if (!_bettingOpen || selectedChip == null) return;
-    if (_submittingResultId == option.id) return;
+    if (!_bettingOpen || selectedChip == null) return false;
+    if (_submittingResultId == option.id) return false;
     final roundId = _desk?.lastRoundId;
     if (_pendingRoundId != null &&
         roundId != null &&
         roundId != _pendingRoundId) {
-      return;
+      return false;
     }
     setState(() {
       _pendingRoundId ??= roundId;
@@ -1358,6 +1638,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           ifAbsent: () => selectedChip,
         );
     });
+    return true;
   }
 
   void _cancelStaged(BaccaratResultOption option) {
@@ -1830,81 +2111,18 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     }
   }
 
-  Future<void> _showBettingHistory() async {
-    final token = _token;
-    if (token == null) return;
-    final future = _repository.getLedger(token: token, date: DateTime.now());
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF101A27),
-      builder: (context) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.72,
-          child: Column(
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  '下注记录',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-              ),
-              Expanded(
-                child: FutureBuilder<List<BaccaratLedgerEntry>>(
-                  future: future,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    if (snapshot.hasError) {
-                      return Center(
-                        child: Text('加载投注记录失败：${_errorText(snapshot.error!)}'),
-                      );
-                    }
-                    final entries = snapshot.data ?? const [];
-                    if (entries.isEmpty) {
-                      return const Center(child: Text('暂无投注记录'));
-                    }
-                    return ListView.separated(
-                      itemCount: entries.length,
-                      separatorBuilder: (_, _) =>
-                          const Divider(height: 1, color: Color(0xFF344A5F)),
-                      itemBuilder: (context, index) {
-                        final entry = entries[index];
-                        return ListTile(
-                          title: Text(
-                            '${entry.deskName}  ${entry.result}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(entry.createdAt),
-                          trailing: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text('投注 ${_formatAmount(entry.amount)}'),
-                              if (entry.remainingAmount != null)
-                                Text(
-                                  '余额 ${_formatAmount(entry.remainingAmount!)}',
-                                  style: const TextStyle(
-                                    color: Color(0xFF9BB2C3),
-                                    fontSize: 11,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        );
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  Future<void> _openBettingReport() async {
+    if (_openingBettingReport) return;
+    setState(() => _openingBettingReport = true);
+    _pauseCountdowns();
+    try {
+      await context.push<void>(AppRoutes.bettingReport);
+    } finally {
+      if (mounted) {
+        _resumeCountdowns();
+        setState(() => _openingBettingReport = false);
+      }
+    }
   }
 
   Future<void> _showCustomerServiceInfo() async {
@@ -1947,6 +2165,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _landscapeVideo = true;
       _videoFullscreen = false;
       _cameraMenuOpen = false;
+      _limitsOpen = false;
     });
     await _orientation.enterLandscape();
   }
@@ -2028,16 +2247,26 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     final availableDesks = _availableBaccaratDesks(snapshot);
     final status = _roundStatus;
     final bettingOpen = _bettingOpen;
+    final deskName = formatDeskDisplayName(
+      gameName: desk.gameName,
+      deskName: desk.name,
+      suffix: '台',
+    );
     final videoPanel = BaccaratVideoPanel(
-      deskName: '${desk.gameName}${desk.name}台',
+      deskName: deskName.isEmpty ? '台' : deskName,
       roundLabel: '${desk.sessionNo ?? '0'}靴-${desk.lastRoundNo ?? '0'}局',
       status: status?.status ?? 'active',
       remainingSeconds: status?.remainingSeconds ?? 0,
-      countdownSeconds: desk.bettingSeconds,
+      countdownSeconds:
+          _deskCountdowns[_deskId]?.initialBettingDuration ??
+          desk.bettingSeconds,
       ticker: snapshot.setting('web_bet_announcement'),
       limitsOpen: _limitsOpen,
       limitLines: _limitLines(desk),
       onToggleLimits: () => setState(() => _limitsOpen = !_limitsOpen),
+      onDismissLimits: () {
+        if (_limitsOpen) setState(() => _limitsOpen = false);
+      },
       playback: playback,
       whep: _whep,
       cameraLabel: '切换画面',
@@ -2087,165 +2316,174 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         body: Stack(
           fit: StackFit.expand,
           children: [
-            _landscapeVideo
-                ? videoPanel
-                : SafeArea(
-                    child: LayoutBuilder(
-                      builder: (context, _) {
-                        // Reference 1800x2880 content, below the status bar: the
-                        // video is 1074px and the betting panel is 1118px. They
-                        // share whatever space the roadmap does not use, so a
-                        // shorter painted road cannot leave the extra pixels in
-                        // the video.
-                        return Column(
-                          children: [
-                            Expanded(
-                              flex: _videoFullscreen ? 1 : 1074,
-                              child: videoPanel,
-                            ),
-                            if (!_videoFullscreen) ...[
-                              if (_error != null)
-                                _MessageBanner(
-                                  message: _error!,
-                                  onRetry: () => _loadDetail(),
-                                ),
-                              if (_socketError != null)
-                                _MessageBanner(
-                                  message: '实时连接异常：$_socketError',
-                                  onRetry: () => _token == null
-                                      ? _loadDetail()
-                                      : _connectSharedSocket(_token!),
-                                ),
-                              if (_betsError != null)
-                                _MessageBanner(
-                                  message: '当前投注状态读取失败：$_betsError',
-                                  onRetry: () => _token == null
-                                      ? _loadDetail()
-                                      : _loadOpenRoundAmounts(
-                                          _token!,
-                                          desk.lastRoundId,
-                                        ),
-                                ),
-                              if (_poolError != null)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    12,
-                                    4,
-                                    12,
-                                    0,
-                                  ),
-                                  child: Text(
-                                    '台面投注汇总暂不可用：$_poolError',
-                                    style: const TextStyle(
-                                      color: Color(0xFFFFB8A8),
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ),
-                              if (_chipError != null)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                  ),
-                                  child: Text(
-                                    _chipError!,
-                                    style: const TextStyle(
-                                      color: Color(0xFFFFB8A8),
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ),
+            AbsorbPointer(
+              key: const ValueKey('detail-page-interaction-barrier'),
+              absorbing: _tablePanelOpen,
+              child: _landscapeVideo
+                  ? videoPanel
+                  : SafeArea(
+                      child: LayoutBuilder(
+                        builder: (context, _) {
+                          // Reference 1800x2880 content, below the status bar: the
+                          // video is 1074px and the betting panel is 1118px. They
+                          // share whatever space the roadmap does not use, so a
+                          // shorter painted road cannot leave the extra pixels in
+                          // the video.
+                          return Column(
+                            children: [
                               Expanded(
-                                flex: 1118,
-                                child: Stack(
-                                  children: [
-                                    BaccaratBettingPanel(
-                                      deskId: desk.id,
-                                      longhu: _gameProfile.longhu,
-                                      cards: _switchingDeskId == null
-                                          ? _cardSnapshot
-                                          : null,
-                                      options: _options,
-                                      confirmedBets: _confirmedBets.byResultKey,
-                                      confirmedTotalAmount:
-                                          _confirmedBets.totalAmount,
-                                      pendingBets: _pendingBets,
-                                      chipDenominations:
-                                          _displayChipDenominations,
-                                      poolTotals:
-                                          _poolTotals.displayTotals.isEmpty
-                                          ? _poolTotals.totals
-                                          : _poolTotals.displayTotals,
-                                      selectedChip: ref.watch(
-                                        selectedChipProvider,
-                                      ),
-                                      balance: _balance,
-                                      minBet: desk.minBet,
-                                      maxBet: desk.maxBet,
-                                      bettingOpen:
-                                          bettingOpen &&
-                                          _betsLoaded &&
-                                          _betsError == null &&
-                                          !_loadingBets,
-                                      secondsRemaining:
-                                          status?.remainingSeconds ?? 0,
-                                      submitting: _submitting,
-                                      submittingResultId: _submittingResultId,
-                                      canceling: _canceling,
-                                      onSelectChip: (chip) => ref
-                                          .read(selectedChipProvider.notifier)
-                                          .select(chip),
-                                      onPlaceBet: _placeBet,
-                                      onConfirmZone: (option) =>
-                                          unawaited(_confirmStaged(option)),
-                                      onCancelZone: _cancelStaged,
-                                      onCancel: () => unawaited(_cancelBets()),
-                                      onRepeat: () =>
-                                          unawaited(_repeatLastBet()),
-                                      repeating: _repeating,
-                                      onHistory: () =>
-                                          unawaited(_showBettingHistory()),
-                                      onCustomerService: () =>
-                                          unawaited(_showCustomerServiceInfo()),
-                                      boardBanner: _crossDesk.current == null
-                                          ? null
-                                          : CrossDeskResultBar(
-                                              content:
-                                                  _crossDesk.current!.content,
-                                            ),
+                                flex: _videoFullscreen ? 1 : 1074,
+                                child: videoPanel,
+                              ),
+                              if (!_videoFullscreen) ...[
+                                if (_error != null)
+                                  _MessageBanner(
+                                    message: _error!,
+                                    onRetry: () => _loadDetail(),
+                                  ),
+                                if (_socketError != null)
+                                  _MessageBanner(
+                                    message: '实时连接异常：$_socketError',
+                                    onRetry: () => _token == null
+                                        ? _loadDetail()
+                                        : _connectSharedSocket(_token!),
+                                  ),
+                                if (_betsError != null)
+                                  _MessageBanner(
+                                    message: '当前投注状态读取失败：$_betsError',
+                                    onRetry: () => _token == null
+                                        ? _loadDetail()
+                                        : _loadOpenRoundAmounts(
+                                            _token!,
+                                            desk.lastRoundId,
+                                          ),
+                                  ),
+                                if (_poolError != null)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      4,
+                                      12,
+                                      0,
                                     ),
-                                    if (_roundPill != null)
-                                      Positioned.fill(
-                                        child: IgnorePointer(
-                                          child: Center(
-                                            child: _WinBadge(pill: _roundPill!),
+                                    child: Text(
+                                      '台面投注汇总暂不可用：$_poolError',
+                                      style: const TextStyle(
+                                        color: Color(0xFFFFB8A8),
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                                if (_chipError != null)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    child: Text(
+                                      _chipError!,
+                                      style: const TextStyle(
+                                        color: Color(0xFFFFB8A8),
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                                Expanded(
+                                  flex: 1118,
+                                  child: Stack(
+                                    children: [
+                                      BaccaratBettingPanel(
+                                        deskId: desk.id,
+                                        longhu: _gameProfile.longhu,
+                                        cards: _switchingDeskId == null
+                                            ? _cardSnapshot
+                                            : null,
+                                        options: _options,
+                                        confirmedBets:
+                                            _confirmedBets.byResultKey,
+                                        confirmedTotalAmount:
+                                            _confirmedBets.totalAmount,
+                                        pendingBets: _pendingBets,
+                                        chipDenominations:
+                                            _displayChipDenominations,
+                                        poolTotals:
+                                            _poolTotals.displayTotals.isEmpty
+                                            ? _poolTotals.totals
+                                            : _poolTotals.displayTotals,
+                                        selectedChip: ref.watch(
+                                          selectedChipProvider,
+                                        ),
+                                        balance: _balance,
+                                        minBet: desk.minBet,
+                                        maxBet: desk.maxBet,
+                                        bettingOpen:
+                                            bettingOpen &&
+                                            _betsLoaded &&
+                                            _betsError == null &&
+                                            !_loadingBets,
+                                        secondsRemaining:
+                                            status?.remainingSeconds ?? 0,
+                                        submitting: _submitting,
+                                        submittingResultId: _submittingResultId,
+                                        canceling: _canceling,
+                                        onSelectChip: (chip) => ref
+                                            .read(selectedChipProvider.notifier)
+                                            .select(chip),
+                                        onPlaceBet: _placeBet,
+                                        onConfirmZone: (option) =>
+                                            unawaited(_confirmStaged(option)),
+                                        onCancelZone: _cancelStaged,
+                                        onCancel: () =>
+                                            unawaited(_cancelBets()),
+                                        onRepeat: () =>
+                                            unawaited(_repeatLastBet()),
+                                        repeating: _repeating,
+                                        onHistory: () =>
+                                            unawaited(_openBettingReport()),
+                                        onCustomerService: () => unawaited(
+                                          _showCustomerServiceInfo(),
+                                        ),
+                                        boardBanner: _crossDesk.current == null
+                                            ? null
+                                            : CrossDeskResultBar(
+                                                content:
+                                                    _crossDesk.current!.content,
+                                              ),
+                                      ),
+                                      if (_roundPill != null)
+                                        Positioned.fill(
+                                          child: IgnorePointer(
+                                            child: Center(
+                                              child: _WinBadge(
+                                                pill: _roundPill!,
+                                              ),
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              BaccaratRoadmapPanel(
-                                longhu: _gameProfile.longhu,
-                                results: results,
-                                stamp: _roadStamp(),
-                                stampColor: _roadStampColor(),
-                                statusText: _statusPhrase,
-                              ),
+                                BaccaratRoadmapPanel(
+                                  longhu: _gameProfile.longhu,
+                                  results: results,
+                                  deskId: desk.id,
+                                  sessionId: desk.sessionId,
+                                  roundId: desk.lastRoundId,
+                                  clearSignal: _askRoadClearSignal,
+                                  remainingSeconds:
+                                      status?.remainingSeconds ?? 0,
+                                  predictionValidity:
+                                      _gameProfile.askRoadPredictionValidity,
+                                  stamp: _roadStamp(),
+                                  stampColor: _roadStampColor(),
+                                  statusText: _statusPhrase,
+                                ),
+                              ],
                             ],
-                          ],
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
-                  ),
-            if (_tablePanelOpen)
-              Positioned.fill(
-                child: GestureDetector(
-                  key: const ValueKey('table-switch-scrim'),
-                  onTap: () => setState(() => _tablePanelOpen = false),
-                  behavior: HitTestBehavior.opaque,
-                ),
-              ),
+            ),
             if (_tablePanelOpen)
               Positioned(
                 // The video title strip stays visible above the list.
@@ -2275,22 +2513,22 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                     confirmedBetAmountByDesk: Map<int, num>.of(
                       _stakeBook.amounts,
                     ),
+                    onClose: () {
+                      setState(() => _tablePanelOpen = false);
+                    },
                     onSelect: (desk) => unawaited(_selectDesk(desk)),
                   ),
                 ),
               ),
             if (_tablePanelOpen && !_landscapeVideo)
               Positioned(
-                top: 0,
-                bottom: 0,
+                top: MediaQuery.sizeOf(context).height * (1180 / 2880),
                 left: 0,
                 width: MediaQuery.sizeOf(context).width * (94 / 600),
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: Padding(
-                    padding: EdgeInsets.only(
-                      right: MediaQuery.sizeOf(context).width * (2 / 600),
-                    ),
+                    padding: EdgeInsets.zero,
                     child: TableSwitchEdgeButton(
                       onPressed: () => setState(() => _tablePanelOpen = false),
                     ),
@@ -2396,7 +2634,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     });
   }
 
-  Color _roadStampColor() => const Color(0xE6E02028);
+  Color _roadStampColor() => detailTrialStampColor;
 
   bool get _bettingOpen =>
       _roundStatus?.isBetting == true &&
@@ -2412,12 +2650,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   bool get _canCancel =>
       _bettingOpen && (_roundStatus?.remainingSeconds ?? 0) > 5;
-}
-
-class _PanelClock {
-  String? status;
-  int seconds = 0;
-  int window = 0;
 }
 
 class _StakeMemory {
@@ -2488,9 +2720,7 @@ class _WinBadge extends StatelessWidget {
             Text(
               pill.detail,
               style: TextStyle(
-                color: pill.detailIsNote
-                    ? crossDeskZeroInk
-                    : crossDeskDeskInk,
+                color: pill.detailIsNote ? crossDeskZeroInk : crossDeskDeskInk,
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
                 height: 1.1,
@@ -2519,14 +2749,6 @@ String baccaratCoinImageForAmount(num amount, List<int> denominations) {
 }
 
 String _formatAmount(num amount) => formatDetailAmount(amount);
-
-String _errorText(Object error) {
-  if (error is ApiException) return error.message;
-  if (error is FormatException) return error.message;
-  if (error is TimeoutException) return '请求超时';
-  if (error is http.ClientException) return '网络请求失败';
-  return error.toString();
-}
 
 int? _asInt(Object? value) {
   if (value is int) return value;

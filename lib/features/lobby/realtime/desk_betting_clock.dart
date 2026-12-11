@@ -1,7 +1,10 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 /// One countdown for a desk.
 ///
-/// Socket ticks are the clock while a round is betting. HTTP replaces that
-/// clock after a load or reconnect. A local ticker must not also decrement it.
+/// Socket ticks and HTTP resynchronization update the clock while a round is
+/// betting. The UI derives elapsed time monotonically between corrections.
 class DeskBettingClock {
   const DeskBettingClock({
     this.status,
@@ -31,11 +34,12 @@ class DeskBettingClock {
   /// Returns null when [seconds] must not change the clock.
   ///
   /// Timers are ignored unless the status is `betting`. After the round
-  /// reset, a later value higher than the current second is stale.
-  DeskBettingClock? applyTimer(int seconds) {
+  /// reset, a higher buffered value is stale. Live socket corrections may
+  /// explicitly allow an increase.
+  DeskBettingClock? applyTimer(int seconds, {bool allowIncrease = false}) {
     if (!isBetting) return null;
     final nextSeconds = seconds.clamp(0, 3600);
-    if (acceptNextTimer || nextSeconds <= remainingSeconds) {
+    if (acceptNextTimer || allowIncrease || nextSeconds <= remainingSeconds) {
       return DeskBettingClock(
         status: status,
         remainingSeconds: nextSeconds,
@@ -61,6 +65,134 @@ class DeskBettingClock {
       acceptNextTimer: betting,
     );
   }
+}
+
+class DeskCountdown {
+  const DeskCountdown({
+    required this.deskId,
+    required this.status,
+    required this.initialBettingDuration,
+    required this.synchronizedRemaining,
+    required this.synchronizedAt,
+    this.awaitingRoundTimer = false,
+    this.sessionId,
+    this.roundId,
+  });
+
+  final int deskId;
+  final String? status;
+  final int initialBettingDuration;
+  final int synchronizedRemaining;
+  final Duration synchronizedAt;
+  final bool awaitingRoundTimer;
+  final int? sessionId;
+  final int? roundId;
+
+  int remainingAt(Duration now) {
+    if (status != 'betting') return 0;
+    final elapsed = now - synchronizedAt;
+    final elapsedSeconds = elapsed.isNegative ? 0 : elapsed.inSeconds;
+    return math.max(0, synchronizedRemaining - elapsedSeconds);
+  }
+
+  double progressAt(Duration now) => countdownProgress(
+    remainingSeconds: remainingAt(now),
+    bettingDuration: initialBettingDuration,
+  );
+
+  bool isActiveAt(Duration now) => status == 'betting' && remainingAt(now) > 0;
+
+  factory DeskCountdown.synchronize({
+    required DeskCountdown? previous,
+    required int deskId,
+    required String? status,
+    required int remainingSeconds,
+    required Duration synchronizedAt,
+    required int configuredDuration,
+    required int? sessionId,
+    required int? roundId,
+    bool bettingStarted = false,
+  }) {
+    final betting = status == 'betting';
+    final remaining = betting ? remainingSeconds.clamp(0, 3600).toInt() : 0;
+    if (!betting) {
+      return DeskCountdown(
+        deskId: deskId,
+        status: status,
+        initialBettingDuration: 0,
+        synchronizedRemaining: 0,
+        synchronizedAt: synchronizedAt,
+        sessionId: sessionId,
+        roundId: roundId,
+      );
+    }
+
+    final previousClock = previous;
+    final roundChanged =
+        previousClock != null &&
+        previousClock.deskId == deskId &&
+        ((previousClock.sessionId != null &&
+                sessionId != null &&
+                previousClock.sessionId != sessionId) ||
+            (previousClock.roundId != null &&
+                roundId != null &&
+                previousClock.roundId != roundId));
+    final newRound = roundChanged || bettingStarted;
+    final sameRound =
+        previousClock != null &&
+        previousClock.deskId == deskId &&
+        previousClock.status == 'betting' &&
+        !newRound;
+    final duration = sameRound && previousClock.initialBettingDuration > 0
+        ? previousClock.initialBettingDuration
+        : configuredDuration > 0
+        ? configuredDuration
+        : remaining;
+    final synchronizedRemaining = sameRound && !previousClock.awaitingRoundTimer
+        ? math.min(previousClock.remainingAt(synchronizedAt), remaining)
+        : remaining;
+    final awaitingRoundTimer = newRound
+        ? remaining == 0
+        : sameRound && previousClock.awaitingRoundTimer && remaining == 0;
+    return DeskCountdown(
+      deskId: deskId,
+      status: status,
+      initialBettingDuration: duration,
+      synchronizedRemaining: synchronizedRemaining,
+      synchronizedAt: synchronizedAt,
+      awaitingRoundTimer: awaitingRoundTimer,
+      sessionId: sessionId,
+      roundId: roundId,
+    );
+  }
+}
+
+double countdownProgress({
+  required int remainingSeconds,
+  required int bettingDuration,
+}) {
+  if (remainingSeconds <= 0 || bettingDuration <= 0) return 0;
+  return (remainingSeconds / bettingDuration).clamp(0.0, 1.0).toDouble();
+}
+
+class DeskCountdownTicker {
+  DeskCountdownTicker({required this.onTick});
+
+  final void Function() onTick;
+  Timer? _timer;
+
+  bool get isRunning => _timer?.isActive ?? false;
+
+  void start() {
+    _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => onTick());
+  }
+
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void dispose() => stop();
 }
 
 /// One buffered status or timer, in arrival order.

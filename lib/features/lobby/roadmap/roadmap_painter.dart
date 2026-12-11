@@ -19,6 +19,7 @@ class RoadmapGridView extends StatelessWidget {
     this.gridLineWidth = 0.65,
     this.referenceMarkers = false,
     this.subcellGrid = false,
+    this.guessPulse = 0,
   });
 
   final RoadmapGrid grid;
@@ -41,6 +42,7 @@ class RoadmapGridView extends StatelessWidget {
   /// markers already sit in those halves. Detail page 3 uses this so the
   /// empty board matches the fine reference grid. The list board does not.
   final bool subcellGrid;
+  final double guessPulse;
 
   int get _visualRows =>
       visibleRows ??
@@ -143,6 +145,7 @@ class RoadmapGridView extends StatelessWidget {
       gridLineWidth: gridLineWidth,
       referenceMarkers: referenceMarkers,
       subcellGrid: subcellGrid,
+      guessPulse: guessPulse,
     );
     if (displayGrid == null) {
       return CustomPaint(
@@ -171,6 +174,7 @@ class RoadmapGridPainter extends CustomPainter {
     this.gridLineWidth = 0.65,
     this.referenceMarkers = false,
     this.subcellGrid = false,
+    this.guessPulse = 0,
   });
 
   final RoadmapGrid grid;
@@ -182,6 +186,7 @@ class RoadmapGridPainter extends CustomPainter {
   final double gridLineWidth;
   final bool referenceMarkers;
   final bool subcellGrid;
+  final double guessPulse;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -241,11 +246,15 @@ class RoadmapGridPainter extends CustomPainter {
           );
     final cellWidthForMarker = isDerived ? cellWidth / 2 : cellWidth;
     final cellHeightForMarker = isDerived ? cellHeight / 2 : cellHeight;
-    final color =
-        _colorFor(marker.color) ??
-        (grid.type == RoadmapType.big
-            ? const Color(0xFF2467D1)
-            : const Color(0xFF2467D1));
+    final color = _colorFor(marker.color) ?? const Color(0xFF2467D1);
+    if (marker.isGuess && guessPulse > 0) {
+      final scale = 1 + guessPulse.clamp(0.0, 1.0).toDouble() * 0.2;
+      canvas
+        ..save()
+        ..translate(center.dx, center.dy)
+        ..scale(scale)
+        ..translate(-center.dx, -center.dy);
+    }
 
     switch (marker.shape) {
       case RoadmapMarkerShape.ring:
@@ -254,12 +263,14 @@ class RoadmapGridPainter extends CustomPainter {
         // cell side. Big-road rings are 85% of the longer side, which meets
         // the top and bottom grid lines of the shorter cell.
         final radius = referenceMarkers
-            ? switch (grid.type) {
-                RoadmapType.bigEye => span * 0.36,
-                RoadmapType.marker => span * 0.46,
-                RoadmapType.big || RoadmapType.secondBig => span * 0.44,
-                _ => span * 0.42,
-              }
+            ? marker.isGuess
+                  ? span * 0.40
+                  : switch (grid.type) {
+                      RoadmapType.bigEye => span * 0.36,
+                      RoadmapType.marker => span * 0.46,
+                      RoadmapType.big || RoadmapType.secondBig => span * 0.44,
+                      _ => span * 0.42,
+                    }
             : switch (grid.type) {
                 RoadmapType.bigEye => span * 0.40,
                 RoadmapType.marker ||
@@ -268,7 +279,9 @@ class RoadmapGridPainter extends CustomPainter {
                 _ => span * 0.38,
               };
         final strokeWidth = referenceMarkers
-            ? math.max(1.0, radius * 0.16)
+            ? marker.isGuess
+                  ? math.max(1.0, span * 0.08)
+                  : math.max(1.0, radius * 0.16)
             : (grid.type == RoadmapType.marker ? 1.8 : 1.45);
         if (marker.color != null) {
           canvas.drawCircle(
@@ -296,26 +309,32 @@ class RoadmapGridPainter extends CustomPainter {
           _drawTie(canvas, center, radius, marker);
         }
       case RoadmapMarkerShape.solid:
-        canvas.drawCircle(
-          center,
-          math.min(cellWidthForMarker, cellHeightForMarker) * 0.36,
-          Paint()..color = color,
-        );
+        final span = math.min(cellWidthForMarker, cellHeightForMarker);
+        final markerRadius =
+            span *
+            (marker.isGuess && referenceMarkers
+                ? 0.40
+                : grid.type == RoadmapType.small
+                ? 0.42
+                : 0.36);
+        canvas.drawCircle(center, markerRadius, Paint()..color = color);
       case RoadmapMarkerShape.slash:
+        final span = math.min(cellWidthForMarker, cellHeightForMarker);
         final slashPaint = Paint()
           ..color = color
           ..strokeWidth = math.max(
             1.2,
-            math.min(cellWidthForMarker, cellHeightForMarker) * 0.18,
+            span * (marker.isGuess && referenceMarkers ? 0.14 : 0.18),
           )
           ..strokeCap = StrokeCap.square;
-        final half = math.min(cellWidthForMarker, cellHeightForMarker) * 0.38;
+        final half = span * 0.38;
         canvas.drawLine(
           Offset(center.dx - half, center.dy + half),
           Offset(center.dx + half, center.dy - half),
           slashPaint,
         );
     }
+    if (marker.isGuess && guessPulse > 0) canvas.restore();
   }
 
   void _drawPairDot(
@@ -411,5 +430,6 @@ class RoadmapGridPainter extends CustomPainter {
       oldDelegate.gridLineColor != gridLineColor ||
       oldDelegate.gridLineWidth != gridLineWidth ||
       oldDelegate.referenceMarkers != referenceMarkers ||
-      oldDelegate.subcellGrid != subcellGrid;
+      oldDelegate.subcellGrid != subcellGrid ||
+      oldDelegate.guessPulse != guessPulse;
 }

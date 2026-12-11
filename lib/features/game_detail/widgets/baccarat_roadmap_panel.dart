@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -8,25 +9,45 @@ import '../../lobby/roadmap/roadmap_calculations.dart';
 import '../../lobby/roadmap/roadmap_metrics.dart';
 import '../../lobby/roadmap/roadmap_models.dart';
 import '../../lobby/roadmap/roadmap_painter.dart';
+import '../../lobby/roadmap/roadmap_title_watermark.dart';
+import '../detail_layout_breakpoints.dart';
 import '../detail_status_notice.dart';
 
 const detailBeadColumns = 6;
-const detailBigColumns = 14;
+const detailBigColumns = 13;
 const detailDerivedColumns = 10;
+const detailTrialStampColor = Color(0xB3F0444B);
+const detailCompactBoardMarginOverBeadCell = detailBoardMarginOverBeadCell;
+
+double _detailBoardMarginOverCell(double width) =>
+    width < detailCompactWidthBreakpoint
+    ? detailCompactBoardMarginOverBeadCell
+    : detailBoardMarginOverBeadCell;
+
+RoadmapBoardSpacing _detailRoadmapSpacing(double width) => RoadmapBoardSpacing(
+  marginOverBeadCell: _detailBoardMarginOverCell(width),
+  boardGapOverBeadCell: detailBoardGapOverBeadCell,
+  sectionGapOverBeadCell: detailSectionGapOverBeadCell,
+);
 
 /// Height reserved for the roadmap. Page 3 is the tallest once each road has
 /// an inner margin and a small gap.
 double detailRoadBoardHeight(double width) {
-  final listPage = RoadmapBoardSpacing.detail.height(width);
+  final marginOverCell = _detailBoardMarginOverCell(width);
+  final listPage = _detailRoadmapSpacing(width).height(width);
   final mainPage = _DetailBoardMetrics.forRow(
     width,
     columns: detailBeadColumns + detailBigColumns,
     boards: 2,
+    marginOverCell: marginOverCell,
+    gapOverCell: detailBoardGapOverBeadCell,
   ).cardHeight(6);
   final derived = _DetailBoardMetrics.forRow(
     width,
     columns: detailDerivedColumns * 2,
     boards: 2,
+    marginOverCell: marginOverCell,
+    gapOverCell: detailSectionGapOverBeadCell,
     marginPerBoard: false,
   );
   final derivedPage =
@@ -49,7 +70,7 @@ double detailRoadFooterHeight(double width) {
 double _detailRoadSlack(double width) => width * (22 / 1800);
 
 double _beadCellWidth(double width) =>
-    width / (beadPlateColumns + listRoadGapOverBeadCell + bigRoadColumns / 2);
+    _detailRoadmapSpacing(width).beadCellWidth(width);
 
 double _footerFontSize(double width) =>
     _beadCellWidth(width) * listRoadCellHeightOverWidth * 0.70;
@@ -59,9 +80,15 @@ class BaccaratRoadmapPanel extends StatefulWidget {
     super.key,
     required this.results,
     this.stamp,
-    this.stampColor = const Color(0xE6E02028),
+    this.stampColor = detailTrialStampColor,
     this.statusText,
     this.longhu = false,
+    this.deskId,
+    this.sessionId,
+    this.roundId,
+    this.clearSignal = 0,
+    this.remainingSeconds = 0,
+    this.predictionValidity,
   });
 
   final List<LobbyRoundResult> results;
@@ -71,22 +98,119 @@ class BaccaratRoadmapPanel extends StatefulWidget {
   /// Current status phrase drawn across the board. `试玩中` stays in [stamp].
   final String? statusText;
   final bool longhu;
+  final int? deskId;
+  final int? sessionId;
+  final int? roundId;
+  final int clearSignal;
+  final int remainingSeconds;
+  final Duration? predictionValidity;
 
   @override
   State<BaccaratRoadmapPanel> createState() => _BaccaratRoadmapPanelState();
 }
 
-class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel> {
+class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
+    with SingleTickerProviderStateMixin {
   var _page = 0;
+  String? _askGuess;
+  Timer? _askPredictionTimer;
+  late final AnimationController _askPulseController;
+  late final CurvedAnimation _askPulse;
+
+  @override
+  void initState() {
+    super.initState();
+    _askPulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 1),
+    );
+    _askPulse = CurvedAnimation(
+      parent: _askPulseController,
+      curve: Curves.easeInOut,
+    );
+  }
 
   void _nextPage() => setState(() => _page = (_page + 1) % 3);
 
   @override
+  void didUpdateWidget(covariant BaccaratRoadmapPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.deskId != widget.deskId ||
+        oldWidget.sessionId != widget.sessionId ||
+        oldWidget.roundId != widget.roundId ||
+        oldWidget.clearSignal != widget.clearSignal ||
+        oldWidget.longhu != widget.longhu ||
+        !_sameResultHistory(oldWidget.results, widget.results)) {
+      _clearAskPrediction();
+    }
+  }
+
+  @override
+  void dispose() {
+    _askPredictionTimer?.cancel();
+    _askPulse.dispose();
+    _askPulseController.dispose();
+    super.dispose();
+  }
+
+  bool _sameResultHistory(
+    List<LobbyRoundResult> previous,
+    List<LobbyRoundResult> current,
+  ) {
+    if (previous.length != current.length) return false;
+    for (var index = 0; index < previous.length; index++) {
+      final oldResult = previous[index];
+      final newResult = current[index];
+      if (oldResult.deskId != newResult.deskId ||
+          oldResult.roundId != newResult.roundId ||
+          oldResult.key != newResult.key) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _selectAskPrediction(String sideKey) {
+    if (_askGuess == sideKey) return;
+    _askPredictionTimer?.cancel();
+    _askPulseController
+      ..stop()
+      ..value = 0
+      ..repeat(reverse: true);
+    setState(() => _askGuess = sideKey);
+
+    final validity =
+        widget.predictionValidity ??
+        (widget.remainingSeconds > 0
+            ? Duration(seconds: widget.remainingSeconds)
+            : const Duration(seconds: 5));
+
+    _askPredictionTimer = Timer(validity, () {
+      if (!mounted || _askGuess != sideKey) return;
+      setState(_clearAskPrediction);
+    });
+  }
+
+  void _clearAskPrediction() {
+    _askPredictionTimer?.cancel();
+    _askPredictionTimer = null;
+    _askGuess = null;
+    _askPulseController
+      ..stop()
+      ..value = 0;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final results = widget.results;
-    final roadmapResults = results
+    final actualRoadmapResults = results
         .map((result) => RoadmapResult(key: result.key))
         .toList(growable: false);
+    final roadmapResults = [
+      ...actualRoadmapResults,
+      if (_askGuess != null)
+        RoadmapResult(key: _askPredictionKey(_askGuess!), isGuess: true),
+    ];
     final markerRoad = _Road(
       '珠盘路',
       calculateMarkerRoad(roadmapResults),
@@ -123,22 +247,26 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel> {
     final longhu = widget.longhu;
     final bankerSide = longhu ? 'dragon' : 'banker';
     final playerSide = longhu ? 'tiger' : 'player';
-    final bankerAsk = _AskPreview.from(roadmapResults, bankerSide);
-    final playerAsk = _AskPreview.from(roadmapResults, playerSide);
+    final bankerAsk = _AskPreview.from(actualRoadmapResults, bankerSide);
+    final playerAsk = _AskPreview.from(actualRoadmapResults, playerSide);
     final banker = _count(results, longhu ? 'dragon' : 'banker');
     final player = _count(results, longhu ? 'tiger' : 'player');
     final tie = _count(results, 'tie');
     final bankerPair = _count(results, 'bankerPair');
     final playerPair = _count(results, 'playerPair');
 
-    final grid = _RoadmapGrid(
-      page: _page,
-      markerRoad: markerRoad,
-      bigRoad: bigRoad,
-      derivedRoads: derivedRoads,
-      stamp: widget.stamp,
-      stampColor: widget.stampColor,
-      onTap: _nextPage,
+    final grid = AnimatedBuilder(
+      animation: _askPulse,
+      builder: (context, child) => _RoadmapGrid(
+        page: _page,
+        markerRoad: markerRoad,
+        bigRoad: bigRoad,
+        derivedRoads: derivedRoads,
+        stamp: widget.stamp,
+        stampColor: widget.stampColor,
+        onTap: _nextPage,
+        guessPulse: _askGuess == null ? 0 : _askPulse.value,
+      ),
     );
     return Container(
       color: listRoadBoardColor,
@@ -146,49 +274,69 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel> {
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           final font = _footerFontSize(width);
+          final compact = width < detailCompactWidthBreakpoint;
+          final statusFontSize = compact
+              ? (font * 1.7).clamp(16.0, 20.0).toDouble()
+              : (font * 1.7).clamp(18.0, 32.0).toDouble();
+          final statusVerticalPadding = compact ? font * 1.6 : font * 2.2;
           final pad = _beadCellWidth(width) * 0.08;
           final slack = _detailRoadSlack(width);
+          final statusText = widget.statusText;
+          final statusBand = statusText == null || statusText.isEmpty
+              ? null
+              : DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      stops: [0.0, 0.22, 0.50, 0.78, 1.0],
+                      colors: [
+                        Color(0x26262626),
+                        Color(0x991E1E1E),
+                        Color(0xB31A1A1A),
+                        Color(0x991E1E1E),
+                        Color(0x26262626),
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        vertical: statusVerticalPadding,
+                      ),
+                      child: Text(
+                        statusText,
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        style: TextStyle(
+                          color: detailStatusPhraseInk(statusText),
+                          fontSize: statusFontSize,
+                          fontWeight: FontWeight.w700,
+                          height: 1.1,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Stack(
                 children: [
                   grid,
-                  if (widget.statusText != null &&
-                      widget.statusText!.isNotEmpty)
+                  if (statusBand != null)
                     Positioned.fill(
                       child: IgnorePointer(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: const Color(0x80333333),
-                                borderRadius:
-                                    detailRepeatNotice(widget.statusText)
-                                    ? BorderRadius.circular(4)
-                                    : null,
+                            Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: compact ? 8 : pad * 1.5,
                               ),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    vertical: font * 0.35,
-                                  ),
-                                  child: Text(
-                                    widget.statusText!,
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: detailStatusPhraseInk(
-                                        widget.statusText,
-                                      ),
-                                      fontSize: (font * 1.7).clamp(18.0, 32.0),
-                                      fontWeight: FontWeight.w700,
-                                      height: 1.1,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              child: statusBand,
                             ),
                           ],
                         ),
@@ -264,6 +412,7 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel> {
                               color: _bankerRed,
                               fontSize: font,
                               preview: bankerAsk,
+                              onTap: () => _selectAskPrediction(bankerSide),
                             ),
                             SizedBox(width: font * 0.7),
                             _AskRoadLabel(
@@ -271,6 +420,7 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel> {
                               color: _playerBlue,
                               fontSize: font,
                               preview: playerAsk,
+                              onTap: () => _selectAskPrediction(playerSide),
                             ),
                           ],
                         ),
@@ -296,6 +446,7 @@ class _RoadmapGrid extends StatelessWidget {
     required this.stamp,
     required this.stampColor,
     required this.onTap,
+    required this.guessPulse,
   });
 
   final int page;
@@ -305,30 +456,40 @@ class _RoadmapGrid extends StatelessWidget {
   final String? stamp;
   final Color stampColor;
   final VoidCallback onTap;
+  final double guessPulse;
 
   @override
   Widget build(BuildContext context) {
     final stampWidget = stamp == null || stamp!.isEmpty
         ? null
         : _RoadStamp(stamp: stamp!, color: stampColor);
+    final pageContent = switch (page) {
+      0 => _ListStylePage(
+        markerRoad: markerRoad,
+        bigRoad: bigRoad,
+        derivedRoads: derivedRoads,
+        guessPulse: guessPulse,
+      ),
+      1 => _TitledMainPage(
+        markerRoad: markerRoad,
+        bigRoad: bigRoad,
+        guessPulse: guessPulse,
+      ),
+      _ => _DerivedPage(roads: derivedRoads, guessPulse: guessPulse),
+    };
     return GestureDetector(
       key: const ValueKey('roadmap-page'),
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: switch (page) {
-        0 => _ListStylePage(
-          markerRoad: markerRoad,
-          bigRoad: bigRoad,
-          derivedRoads: derivedRoads,
-          stamp: stampWidget,
-        ),
-        1 => _TitledMainPage(
-          markerRoad: markerRoad,
-          bigRoad: bigRoad,
-          stamp: stampWidget,
-        ),
-        _ => _DerivedPage(roads: derivedRoads, stamp: stampWidget),
-      },
+      child: Stack(
+        children: [
+          pageContent,
+          if (stampWidget != null)
+            Positioned.fill(
+              child: IgnorePointer(child: Center(child: stampWidget)),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -338,25 +499,29 @@ class _ListStylePage extends StatelessWidget {
     required this.markerRoad,
     required this.bigRoad,
     required this.derivedRoads,
-    required this.stamp,
+    required this.guessPulse,
   });
 
   final _Road markerRoad;
   final _Road bigRoad;
   final List<_Road> derivedRoads;
-  final Widget? stamp;
+  final double guessPulse;
 
   @override
   Widget build(BuildContext context) {
-    return RoadmapBoard(
-      markerRoad: markerRoad.grid,
-      bigRoad: bigRoad.grid,
-      bigEyeRoad: derivedRoads[0].grid,
-      cockroachRoad: derivedRoads[1].grid,
-      smallRoad: derivedRoads[2].grid,
-      secondBigRoad: derivedRoads[3].grid,
-      spacing: RoadmapBoardSpacing.detail,
-      trailingOverlay: stamp,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return RoadmapBoard(
+          markerRoad: markerRoad.grid,
+          bigRoad: bigRoad.grid,
+          bigEyeRoad: derivedRoads[0].grid,
+          cockroachRoad: derivedRoads[1].grid,
+          smallRoad: derivedRoads[2].grid,
+          secondBigRoad: derivedRoads[3].grid,
+          spacing: _detailRoadmapSpacing(constraints.maxWidth),
+          guessPulse: guessPulse,
+        );
+      },
     );
   }
 }
@@ -365,12 +530,12 @@ class _TitledMainPage extends StatelessWidget {
   const _TitledMainPage({
     required this.markerRoad,
     required this.bigRoad,
-    required this.stamp,
+    required this.guessPulse,
   });
 
   final _Road markerRoad;
   final _Road bigRoad;
-  final Widget? stamp;
+  final double guessPulse;
 
   @override
   Widget build(BuildContext context) {
@@ -380,6 +545,8 @@ class _TitledMainPage extends StatelessWidget {
           constraints.maxWidth,
           columns: detailBeadColumns + detailBigColumns,
           boards: 2,
+          marginOverCell: _detailBoardMarginOverCell(constraints.maxWidth),
+          gapOverCell: detailBoardGapOverBeadCell,
         );
         final titleSize = (metrics.cell * listRoadCellHeightOverWidth * 1.25)
             .clamp(12.0, 28.0);
@@ -393,23 +560,17 @@ class _TitledMainPage extends StatelessWidget {
                 road: markerRoad,
                 titleSize: titleSize,
                 margin: metrics.margin,
+                guessPulse: guessPulse,
               ),
             ),
             SizedBox(width: metrics.gap),
             Expanded(
-              child: Stack(
-                children: [
-                  _RoadCard(
-                    key: const ValueKey('big-road'),
-                    road: bigRoad,
-                    titleSize: titleSize,
-                    margin: metrics.margin,
-                  ),
-                  if (stamp != null)
-                    Positioned.fill(
-                      child: IgnorePointer(child: Center(child: stamp)),
-                    ),
-                ],
+              child: _RoadCard(
+                key: const ValueKey('big-road'),
+                road: bigRoad,
+                titleSize: titleSize,
+                margin: metrics.margin,
+                guessPulse: guessPulse,
               ),
             ),
           ],
@@ -420,10 +581,10 @@ class _TitledMainPage extends StatelessWidget {
 }
 
 class _DerivedPage extends StatelessWidget {
-  const _DerivedPage({required this.roads, required this.stamp});
+  const _DerivedPage({required this.roads, required this.guessPulse});
 
   final List<_Road> roads;
-  final Widget? stamp;
+  final double guessPulse;
 
   @override
   Widget build(BuildContext context) {
@@ -433,47 +594,41 @@ class _DerivedPage extends StatelessWidget {
           constraints.maxWidth,
           columns: detailDerivedColumns * 2,
           boards: 2,
+          marginOverCell: _detailBoardMarginOverCell(constraints.maxWidth),
+          gapOverCell: detailSectionGapOverBeadCell,
           marginPerBoard: false,
         );
         final titleSize = (metrics.cell * listRoadCellHeightOverWidth * 0.9)
             .clamp(11.0, 22.0);
         final cardWidth = metrics.cell * detailDerivedColumns;
-        return Stack(
-          children: [
-            Padding(
-              padding: EdgeInsets.all(metrics.margin),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var index = 0; index < roads.length; index += 2) ...[
-                    if (index > 0) SizedBox(height: metrics.gap),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final road in roads.skip(index).take(2)) ...[
-                          if (road != roads[index])
-                            SizedBox(width: metrics.gap),
-                          SizedBox(
-                            width: cardWidth,
-                            child: _RoadCard(
-                              key: ValueKey('road-${road.grid.type.name}'),
-                              road: road,
-                              titleSize: titleSize,
-                              subcellGrid: true,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+        return Padding(
+          padding: EdgeInsets.all(metrics.margin),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var index = 0; index < roads.length; index += 2) ...[
+                if (index > 0) SizedBox(height: metrics.gap),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final road in roads.skip(index).take(2)) ...[
+                      if (road != roads[index]) SizedBox(width: metrics.gap),
+                      SizedBox(
+                        width: cardWidth,
+                        child: _RoadCard(
+                          key: ValueKey('road-${road.grid.type.name}'),
+                          road: road,
+                          titleSize: titleSize,
+                          subcellGrid: true,
+                          guessPulse: guessPulse,
+                        ),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ),
-            if (stamp != null)
-              Positioned.fill(
-                child: IgnorePointer(child: Center(child: stamp)),
-              ),
-          ],
+                ),
+              ],
+            ],
+          ),
         );
       },
     );
@@ -493,25 +648,26 @@ class _RoadStamp extends StatelessWidget {
         final height = constraints.maxHeight.isFinite
             ? constraints.maxHeight
             : 96.0;
-        final fontSize = (height * 0.34).clamp(18.0, 32.0);
+        final fontSize = (height * 0.22).clamp(24.0, 90.0).toDouble();
+        final borderWidth = (fontSize * 0.055).clamp(1.5, 3.0).toDouble();
         return Transform.rotate(
-          angle: -0.26,
+          angle: -0.32,
           child: Container(
             padding: EdgeInsets.symmetric(
-              horizontal: fontSize * 0.45,
-              vertical: fontSize * 0.08,
+              horizontal: fontSize * 0.43,
+              vertical: fontSize * 0.10,
             ),
             decoration: BoxDecoration(
-              border: Border.all(color: color, width: 1.5),
+              border: Border.all(color: color, width: borderWidth),
             ),
             child: Text(
               stamp,
               style: TextStyle(
                 color: color,
                 fontSize: fontSize,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w700,
                 height: 1,
-                letterSpacing: 2,
+                letterSpacing: fontSize * 0.02,
               ),
             ),
           ),
@@ -548,7 +704,7 @@ class _DetailBoardMetrics {
     required int columns,
     required int boards,
     double marginOverCell = detailBoardMarginOverBeadCell,
-    double gapOverCell = detailSectionGapOverBeadCell,
+    double gapOverCell = detailBoardGapOverBeadCell,
     bool marginPerBoard = true,
   }) {
     final gaps = boards <= 1 ? 0 : boards - 1;
@@ -574,12 +730,14 @@ class _RoadCard extends StatelessWidget {
     super.key,
     required this.road,
     required this.titleSize,
+    required this.guessPulse,
     this.margin = 0,
     this.subcellGrid = false,
   });
 
   final _Road road;
   final double titleSize;
+  final double guessPulse;
   final double margin;
   final bool subcellGrid;
 
@@ -606,16 +764,9 @@ class _RoadCard extends StatelessWidget {
               gridLineWidth: 1,
               referenceMarkers: true,
               subcellGrid: subcellGrid && !fineCells,
+              guessPulse: guessPulse,
             ),
-            Text(
-              road.title,
-              style: TextStyle(
-                color: roadTitleColor,
-                fontSize: titleSize,
-                fontWeight: FontWeight.w500,
-                height: 1,
-              ),
-            ),
+            RoadmapTitleWatermark(label: road.title, size: titleSize),
           ],
         ),
       ),
@@ -705,18 +856,23 @@ Color? _ink(RoadmapMarkerColor? color) => switch (color) {
   _ => null,
 };
 
+String _askPredictionKey(String sideKey) =>
+    '${sideKey}Double|$sideKey|${sideKey}Double';
+
 class _AskRoadLabel extends StatelessWidget {
   const _AskRoadLabel({
     required this.label,
     required this.color,
     required this.fontSize,
     required this.preview,
+    required this.onTap,
   });
 
   final String label;
   final Color color;
   final double fontSize;
   final _AskPreview preview;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -729,18 +885,22 @@ class _AskRoadLabel extends StatelessWidget {
       if (preview.cockroach != null)
         _AskSlash(color: preview.cockroach!, size: mark, label: label),
     ];
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: TextStyle(color: color, fontSize: fontSize, height: 1),
-        ),
-        for (var index = 0; index < symbols.length; index++) ...[
-          SizedBox(width: index == 0 ? mark * 0.38 : mark * 0.28),
-          symbols[index],
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(color: color, fontSize: fontSize, height: 1),
+          ),
+          for (var index = 0; index < symbols.length; index++) ...[
+            SizedBox(width: index == 0 ? mark * 0.38 : mark * 0.28),
+            symbols[index],
+          ],
         ],
-      ],
+      ),
     );
   }
 }

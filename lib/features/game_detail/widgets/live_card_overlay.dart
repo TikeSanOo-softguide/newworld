@@ -68,8 +68,7 @@ class LiveCardOverlay extends StatelessWidget {
   }
 
   Widget _baccarat(DeskCardSnapshot hand, double width, double height) {
-    // 256/1756 of the measured board, and a 37 px gap between a pair.
-    final cardWidth = width * 0.1458;
+    final cardWidth = math.min(width * 0.1458, height / 2.75);
     final cardHeight = cardWidth * cardFaceAspect;
     final gap = width * 0.0211;
     final pairWidth = cardWidth * 2 + gap;
@@ -180,7 +179,7 @@ class LiveCardOverlay extends StatelessWidget {
   }
 
   Widget _longhu(DeskCardSnapshot hand, double width, double height) {
-    final cardWidth = width * 0.1458;
+    final cardWidth = math.min(width * 0.1458, height / 1.65);
     final cardHeight = cardWidth * cardFaceAspect;
     final bottom = math.max(1.0, height * 0.012);
     final tag = cardWidth * 0.289;

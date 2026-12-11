@@ -5,11 +5,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as socket_io;
 
 import '../../../core/config/app_config.dart';
+import '../../../core/constants/app_constants.dart';
+import '../../../core/network/api_client.dart';
+import '../../../core/storage/secure_storage.dart';
 import '../models/lobby_round_result.dart';
 import 'live_table_events.dart';
 
 final lobbySocketServiceProvider = Provider<LobbySocketService>((ref) {
-  final service = LobbySocketService(apiBaseUrl: AppConfig.apiBaseUrl);
+  final storage = ref.watch(secureStorageProvider);
+  final api = ref.watch(apiClientProvider);
+  final service = LobbySocketService(
+    apiBaseUrl: AppConfig.apiBaseUrl,
+    tokenProvider: storage.getAuthToken,
+    cookieHeaderProvider: () => api.cookieHeaderForUrl(AppConfig.apiBaseUrl),
+    allowBearerAuth: AppConfig.isSafeAuthenticationUri(
+      Uri.parse(AppConfig.apiBaseUrl),
+    ),
+  );
   ref.onDispose(service.dispose);
   return service;
 });
@@ -19,6 +31,9 @@ typedef LobbySocketFactory = LobbySocketConnection Function(
   Map<String, dynamic> options,
 );
 
+typedef LobbySocketTokenProvider = Future<String?> Function();
+typedef LobbySocketCookieHeaderProvider = Future<String?> Function();
+
 abstract interface class LobbySocketConnection {
   bool get connected;
 
@@ -27,6 +42,8 @@ abstract interface class LobbySocketConnection {
   void disconnect();
 
   void dispose();
+
+  void emit(String event, [dynamic data]);
 
   void on(String event, void Function(dynamic) handler);
 
@@ -97,10 +114,16 @@ class LobbySocketService {
   LobbySocketService({
     required this.apiBaseUrl,
     LobbySocketFactory? socketFactory,
+    this._tokenProvider,
+    this._cookieHeaderProvider,
+    this.allowBearerAuth = true,
   }) : _socketFactory = socketFactory ?? _createSocket;
 
   final String apiBaseUrl;
   final LobbySocketFactory _socketFactory;
+  final LobbySocketTokenProvider? _tokenProvider;
+  final LobbySocketCookieHeaderProvider? _cookieHeaderProvider;
+  final bool allowBearerAuth;
   final _results = StreamController<LobbyRoundResult>.broadcast(sync: true);
   final _statuses = StreamController<LobbySocketStatus>.broadcast(sync: true);
   final _protocolErrors = StreamController<String>.broadcast(sync: true);
@@ -117,6 +140,10 @@ class LobbySocketService {
   String? _token;
   Set<int> _deskIds = {};
   bool _connectionStarted = false;
+  bool _socketCreationPending = false;
+  bool _authenticationBlocked = false;
+  int _sessionGeneration = 0;
+  Object? _tokenReadError;
   void Function(dynamic)? _onConnect;
   void Function(dynamic)? _onDisconnect;
   void Function(dynamic)? _onConnectError;
@@ -158,47 +185,57 @@ class LobbySocketService {
     if (token.trim().isEmpty) {
       throw ArgumentError.value(token, 'token', 'Must not be empty');
     }
-    if (_socket != null && _token != token) {
+    if (_authenticationBlocked) {
+      _debugLog('connect skipped until authentication is refreshed');
+      return;
+    }
+    if ((_socket != null || _socketCreationPending) && _token != token) {
       disconnect();
     }
     updateDeskIds(deskIds);
-    if (_socket == null) {
+    if (_socket == null && !_socketCreationPending) {
       _token = token;
-      final url = socketServerUrl(apiBaseUrl);
-      final options = socketOptions(token);
-      _debugLog(
-        'creating connection url=$url path=/socket.io '
-        'transport=${(options['transports'] as List).join(',')} '
-        'timeoutMs=10000 '
-        'reconnectDelayMs=1000..3000 deskCount=${_deskIds.length} '
-        'tokenPresent=true',
-      );
-      _socket = _socketFactory(url, options);
-      _attachListeners(_socket!);
+      if (token != AppConstants.cookieSessionMarker) {
+        _createAuthenticatedSocket(token);
+      } else {
+        _socketCreationPending = true;
+        unawaited(_createSocketWithCookies(token, _sessionGeneration));
+      }
     }
 
-    if (!_socket!.connected && !_connectionStarted) {
-      _connectionStarted = true;
-      _debugLog('connect requested');
-      _statuses.add(const LobbySocketStatus(connected: false));
-      _socket!.connect();
-    }
+    _startConnection();
   }
 
   void updateDeskIds(Iterable<int> deskIds) {
-    _deskIds = deskIds.where((id) => id > 0).toSet();
+    final nextDeskIds = deskIds.where((id) => id > 0).toSet().take(80).toSet();
+    if (_deskIds.length == nextDeskIds.length &&
+        _deskIds.containsAll(nextDeskIds)) {
+      return;
+    }
+    _deskIds = nextDeskIds;
+    final socket = _socket;
+    if (socket != null) _watchDeskRooms(socket);
   }
 
   void disconnect({bool resetSession = true}) {
     final socket = _socket;
+    if (resetSession) {
+      _sessionGeneration++;
+      _authenticationBlocked = false;
+      _token = null;
+      _deskIds = {};
+      _connectionStarted = false;
+      _socketCreationPending = false;
+      _tokenReadError = null;
+      _cardsByDesk.clear();
+      _unclaimedForceLogout = null;
+    }
+
     if (socket == null) return;
     _debugLog('disconnect requested resetSession=$resetSession');
     if (resetSession) {
       _detachListeners(socket);
       _socket = null;
-      _token = null;
-      _deskIds = {};
-      _connectionStarted = false;
       socket.disconnect();
       socket.dispose();
     } else {
@@ -206,6 +243,70 @@ class LobbySocketService {
       socket.disconnect();
     }
     _statuses.add(const LobbySocketStatus(connected: false));
+  }
+
+  Future<void> _createSocketWithCookies(String token, int generation) async {
+    String? cookieHeader;
+    try {
+      cookieHeader = await _cookieHeaderProvider?.call();
+    } catch (error) {
+      if (generation != _sessionGeneration || _token != token) return;
+      _socketCreationPending = false;
+      _debugLog('cookie header read failed type=${error.runtimeType}');
+      _statuses.add(
+        const LobbySocketStatus(
+          connected: false,
+          error: 'Unable to retrieve session credentials',
+        ),
+      );
+      return;
+    }
+
+    if (generation != _sessionGeneration ||
+        _token != token ||
+        _authenticationBlocked) {
+      if (generation == _sessionGeneration) _socketCreationPending = false;
+      return;
+    }
+    _createAuthenticatedSocket(token, cookieHeader: cookieHeader);
+  }
+
+  void _createAuthenticatedSocket(String token, {String? cookieHeader}) {
+    _socketCreationPending = false;
+    if (_socket != null || _token != token || _authenticationBlocked) return;
+
+    final url = socketServerUrl(apiBaseUrl);
+    final generation = _sessionGeneration;
+    final options = socketOptions(
+      token,
+      cookieHeader: cookieHeader,
+      tokenProvider: _tokenProvider,
+      allowBearerAuth: allowBearerAuth,
+      isSessionCurrent: () => generation == _sessionGeneration,
+      onTokenReadError: (error) {
+        _tokenReadError = error;
+        _debugLog('auth token read failed type=${error.runtimeType}');
+      },
+    );
+    _debugLog(
+      'creating connection url=$url path=/socket.io '
+      'transport=${(options['transports'] as List).join(',')} '
+      'timeoutMs=10000 '
+      'reconnectDelayMs=1000..3000 deskCount=${_deskIds.length} '
+      'authMode=${token == AppConstants.cookieSessionMarker ? 'cookie' : 'bearer'}',
+    );
+    _socket = _socketFactory(url, options);
+    _attachListeners(_socket!);
+    _startConnection();
+  }
+
+  void _startConnection() {
+    final socket = _socket;
+    if (socket == null || socket.connected || _connectionStarted) return;
+    _connectionStarted = true;
+    _debugLog('connect requested');
+    _statuses.add(const LobbySocketStatus(connected: false));
+    socket.connect();
   }
 
   void dispose() {
@@ -223,10 +324,15 @@ class LobbySocketService {
     _onConnect = (_) {
       _connectionStarted = true;
       _debugLog('connected');
+      _watchDeskRooms(socket);
       _statuses.add(const LobbySocketStatus(connected: true));
     };
     _onDisconnect = (reason) {
       _debugLog('disconnected reason=${_safeLogText(_errorMessage(reason))}');
+      if (reason?.toString() == 'io client disconnect') {
+        _statuses.add(const LobbySocketStatus(connected: false));
+        return;
+      }
       _statuses.add(
         LobbySocketStatus(
           connected: false,
@@ -247,13 +353,21 @@ class LobbySocketService {
     };
     _onConnectError = (error) {
       _connectionStarted = false;
-      final message = _errorMessage(error);
-      final authenticationFailed = _isAuthenticationError(message);
+      final tokenReadError = _tokenReadError;
+      _tokenReadError = null;
+      final message = tokenReadError == null
+          ? _errorMessage(error)
+          : 'Unable to retrieve session credentials';
+      final authenticationFailed =
+          tokenReadError != null || _isAuthenticationError(message);
       _debugLog(
         'connect_error type=${error.runtimeType} '
         'authenticationRejected=$authenticationFailed '
         'message=${_safeLogText(message)}',
       );
+      if (authenticationFailed) {
+        _stopAfterAuthenticationFailure(socket);
+      }
       _statuses.add(
         LobbySocketStatus(
           connected: false,
@@ -356,6 +470,23 @@ class LobbySocketService {
     }
   }
 
+  void _stopAfterAuthenticationFailure(LobbySocketConnection socket) {
+    if (!identical(_socket, socket)) return;
+    _authenticationBlocked = true;
+    _sessionGeneration++;
+    _detachListeners(socket);
+    _socket = null;
+    _token = null;
+    _connectionStarted = false;
+    socket.disconnect();
+    socket.dispose();
+  }
+
+  void _watchDeskRooms(LobbySocketConnection socket) {
+    if (!identical(_socket, socket) || !socket.connected) return;
+    socket.emit('desks:watch', List<int>.unmodifiable(_deskIds));
+  }
+
   void _emitBalance(Object? payload) {
     try {
       _balances.add(MemberBalanceChange.fromPayload(payload));
@@ -452,6 +583,9 @@ class _SocketIoConnection implements LobbySocketConnection {
   void dispose() => _socket.dispose();
 
   @override
+  void emit(String event, [dynamic data]) => _socket.emit(event, data);
+
+  @override
   void on(String event, void Function(dynamic) handler) {
     _socket.on(event, handler);
   }
@@ -482,19 +616,61 @@ class _SocketIoConnection implements LobbySocketConnection {
   }
 }
 
-Map<String, dynamic> socketOptions(String token, {bool isWeb = kIsWeb}) =>
-    socket_io.OptionBuilder()
-        .setPath('/socket.io')
-        .setTransports(isWeb ? ['polling', 'websocket'] : ['websocket'])
-        .setTimeout(10000)
-        .setReconnectionAttempts(double.infinity)
-        .setReconnectionDelay(1000)
-        .setReconnectionDelayMax(3000)
-        .enableWithCredentials()
-        .enableReconnection()
-        .disableAutoConnect()
-        .setAuth({'token': token, 'audience': 'member'})
-        .build();
+Map<String, dynamic> socketOptions(
+  String token, {
+  String? cookieHeader,
+  bool isWeb = kIsWeb,
+  LobbySocketTokenProvider? tokenProvider,
+  bool allowBearerAuth = true,
+  bool Function()? isSessionCurrent,
+  void Function(Object error)? onTokenReadError,
+}) {
+  final builder = socket_io.OptionBuilder()
+    ..setPath('/socket.io')
+    ..setTransports(isWeb ? ['polling', 'websocket'] : ['websocket'])
+    ..setTimeout(10000)
+    ..setReconnectionAttempts(double.infinity)
+    ..setReconnectionDelay(1000)
+    ..setReconnectionDelayMax(3000)
+    ..enableWithCredentials()
+    ..enableReconnection()
+    ..disableAutoConnect();
+
+  if (tokenProvider == null) {
+    builder.setAuth({
+      if (allowBearerAuth && token != AppConstants.cookieSessionMarker)
+        'token': token,
+      'audience': 'member',
+    });
+  } else {
+    builder.setAuthFn((callback) {
+      unawaited(() async {
+        try {
+          final latestToken = await tokenProvider();
+          if (isSessionCurrent != null && !isSessionCurrent()) return;
+          final normalizedToken = latestToken?.trim() ?? '';
+          callback({
+            if (normalizedToken.isNotEmpty &&
+                normalizedToken != AppConstants.cookieSessionMarker &&
+                allowBearerAuth)
+              'token': normalizedToken,
+            'audience': 'member',
+          });
+        } catch (error) {
+          if (isSessionCurrent != null && !isSessionCurrent()) return;
+          onTokenReadError?.call(error);
+          callback({'audience': 'member'});
+        }
+      }());
+    });
+  }
+
+  final options = builder.build();
+  if (cookieHeader != null && cookieHeader.isNotEmpty) {
+    options['extraHeaders'] = {'Cookie': cookieHeader};
+  }
+  return options;
+}
 
 String socketServerUrl(String apiBaseUrl) {
   final uri = Uri.parse(apiBaseUrl);

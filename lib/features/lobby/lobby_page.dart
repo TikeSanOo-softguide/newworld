@@ -12,6 +12,7 @@ import '../../core/storage/secure_storage.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_dialog.dart';
 import '../auth/auth_service.dart';
+import '../auth/no_bet_auto_logout_watcher.dart';
 import 'desk_session_state.dart';
 import 'models/lobby_dashboard_data.dart';
 import 'models/lobby_round_result.dart';
@@ -20,6 +21,8 @@ import 'roadmap/roadmap_models.dart';
 import 'realtime/desk_betting_clock.dart';
 import 'realtime/live_table_events.dart';
 import 'realtime/lobby_socket_service.dart';
+import 'realtime/monotonic_clock.dart';
+import 'supported_desk_ids.dart';
 import 'widgets/lobby_dashboard_widgets.dart';
 import '../preload/lobby_preload.dart';
 
@@ -43,19 +46,28 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   String? _profileError;
   String? _statusError;
   String? _realtimeError;
-  Map<int, _RoundLive> _rounds = {};
+  Map<int, DeskCountdown> _rounds = {};
   late final LobbySocketService _lobbySocket;
+  late final MonotonicClock _monotonicClock = ref.read(monotonicClockProvider);
+  late final DeskCountdownTicker _countdownTicker = DeskCountdownTicker(
+    onTick: _tickCountdowns,
+  );
   StreamSubscription<LobbyRoundResult>? _resultSubscription;
   StreamSubscription<LobbySocketStatus>? _socketStatusSubscription;
   StreamSubscription<String>? _protocolErrorSubscription;
   StreamSubscription<LobbyDeskUpdate>? _deskUpdateSubscription;
   StreamSubscription<MemberForceLogout>? _forceLogoutSubscription;
   final Map<int, DeskBettingClock> _clocks = {};
+  final Map<int, int> _clockRevisions = {};
   final Set<int> _pendingSessionRefresh = {};
   bool _refreshingSessions = false;
   bool _syncingResults = false;
   bool _resyncRequested = false;
   bool _checkingSocketAuth = false;
+  bool _hasSeenSocketConnection = false;
+  bool _socketWasLost = false;
+  bool _roundStatusResyncPending = false;
+  bool _countdownsPaused = false;
 
   @override
   void initState() {
@@ -71,7 +83,10 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       if (!mounted) return;
       final clock = _clocks[update.deskId] ?? const DeskBettingClock();
       if (update is LobbyDeskTimerUpdate) {
-        final next = clock.applyTimer(update.remainingSeconds);
+        final next = clock.applyTimer(
+          update.remainingSeconds,
+          allowIncrease: true,
+        );
         if (next == null) return;
         _clocks[update.deskId] = next;
         _rememberRoundClock(
@@ -79,16 +94,18 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
           status: next.status,
           seconds: next.remainingSeconds,
         );
-        _requestDeskSessionRefresh(update.deskId);
         return;
       }
       if (update is LobbyDeskStatusUpdate) {
+        final bettingStarted =
+            clock.status != 'betting' && update.status == 'betting';
         final next = clock.applyStatus(update.status);
         _clocks[update.deskId] = next;
         _rememberRoundClock(
           update.deskId,
           status: next.status,
           seconds: next.remainingSeconds,
+          bettingStarted: bettingStarted,
         );
       }
       if (update is LobbyDeskStatusUpdate ||
@@ -105,16 +122,30 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         debugPrint('[LobbySocket] lobby connected; synchronizing desk history');
         setState(() => _realtimeError = null);
         unawaited(_synchronizeDeskResults());
-      } else if (status.error != null) {
-        debugPrint(
-          '[LobbySocket] lobby disconnected '
-          'authenticationRejected=${status.authenticationFailed} '
-          'error=${status.error}',
-        );
-        setState(() => _realtimeError = '实时连接失败：${status.error}，正在尝试重新连接');
-        if (status.authenticationFailed) {
-          unawaited(_verifySocketAuthentication());
+        if (_hasSeenSocketConnection && _socketWasLost) {
+          _socketWasLost = false;
+          if (_countdownsPaused) {
+            _roundStatusResyncPending = true;
+          } else {
+            unawaited(_resynchronizeRoundStatuses());
+          }
         }
+        _hasSeenSocketConnection = true;
+      } else {
+        if (status.error != null) {
+          debugPrint(
+            '[LobbySocket] lobby disconnected '
+            'authenticationRejected=${status.authenticationFailed} '
+            'error=${status.error}',
+          );
+          if (status.authenticationFailed) {
+            setState(() => _realtimeError = '实时连接身份验证失败，请重新登录');
+            unawaited(_verifySocketAuthentication());
+          } else {
+            setState(() => _realtimeError = '实时连接失败：${status.error}，正在尝试重新连接');
+          }
+        }
+        if (_hasSeenSocketConnection) _socketWasLost = true;
       }
     });
     _protocolErrorSubscription = _lobbySocket.protocolErrors.listen((_) {
@@ -131,8 +162,9 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      _lobbySocket.disconnect(resetSession: false);
+      _pauseCountdowns();
     } else if (state == AppLifecycleState.resumed) {
+      _resumeCountdowns();
       unawaited(_connectLobbySocket());
     }
   }
@@ -140,7 +172,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _lobbySocket.disconnect(resetSession: false);
+    _countdownTicker.dispose();
     unawaited(_resultSubscription?.cancel());
     unawaited(_socketStatusSubscription?.cancel());
     unawaited(_protocolErrorSubscription?.cancel());
@@ -259,25 +291,16 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       return;
     }
     final snapshot = ref.read(lobbyPreloadProvider);
-    final games = _games(snapshot.games);
-    final gameById = {for (final game in games) game.id: game};
-    final deskIds = <int>[];
-    for (final desk in snapshot.desks) {
-      final id = _asInt(desk['id']);
-      final gameId = _asInt(desk['game_id']);
-      final game = desk['game'];
-      final gameMap = game is Map ? game : null;
-      final type = gameMap?['type']?.toString() ?? gameById[gameId]?.type ?? '';
-      final normalized = type.toUpperCase();
-      if (id != null && (normalized == 'BACCARAT' || normalized == 'LONGHU')) {
-        deskIds.add(id);
-      }
-    }
+    final deskIds = supportedLobbyDeskIds(
+      snapshot,
+      activeDeskId: ref.read(noBetAutoLogoutWatcherProvider).activeDeskId,
+    );
     debugPrint(
       '[LobbySocket] lobby connect requested '
       'deskCount=${deskIds.length}',
     );
     _lobbySocket.connect(token: token, deskIds: deskIds);
+    if (_lobbySocket.connected) unawaited(_synchronizeDeskResults());
   }
 
   Future<void> _synchronizeDeskResults() async {
@@ -448,6 +471,11 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     } on http.ClientException catch (error) {
       debugPrint('Socket authentication verification failed: $error');
       if (mounted) setState(() => _realtimeError = '无法验证实时连接');
+    } catch (error) {
+      debugPrint(
+        'Socket authentication verification failed: ${error.runtimeType}',
+      );
+      if (mounted) setState(() => _realtimeError = '无法读取登录凭证');
     } finally {
       _checkingSocketAuth = false;
     }
@@ -455,7 +483,12 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
 
   Future<void> _loadRoundStatus(LobbyRepository lobby, String token) async {
     final desks = ref.read(lobbyPreloadProvider).desks;
-    final next = <int, _RoundLive>{};
+    final next = Map<int, DeskCountdown>.of(_rounds);
+    final revisions = <int, int>{};
+    for (final row in desks) {
+      final id = _asInt(row['id']);
+      if (id != null) revisions[id] = _clockRevisions[id] ?? 0;
+    }
     var failed = false;
     await Future.wait(
       desks.map((row) async {
@@ -469,10 +502,30 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
           final status = lastRound is Map
               ? lastRound['status']?.toString()
               : null;
-          next[id] = _roundLive(
-            id,
+          if ((_clockRevisions[id] ?? 0) != revisions[id]) return;
+          final remainingSeconds = _asInt(data['remaining_seconds']) ?? 0;
+          _clocks[id] = const DeskBettingClock().applyHttp(
+            status: status ?? 'active',
+            remainingSeconds: remainingSeconds,
+          );
+          final session = row['session'];
+          final rowRound = row['last_round'];
+          final previous = next[id];
+          next[id] = DeskCountdown.synchronize(
+            previous: previous,
+            deskId: id,
             status: status,
-            seconds: _asInt(data['remaining_seconds']) ?? 0,
+            remainingSeconds: remainingSeconds,
+            synchronizedAt: _monotonicClock.elapsed,
+            configuredDuration: _asInt(row['online_betting_count_down']) ?? 0,
+            sessionId: session is Map ? _asInt(session['id']) : null,
+            roundId:
+                (lastRound is Map ? _asInt(lastRound['id']) : null) ??
+                (rowRound is Map ? _asInt(rowRound['id']) : null),
+            bettingStarted:
+                previous?.status != null &&
+                previous?.status != 'betting' &&
+                status == 'betting',
           );
         } on ApiException catch (error) {
           if (error.code == 'SESSION_SUPERSEDED') {
@@ -490,6 +543,18 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         _rounds = next;
         _statusError = failed ? '桌台状态加载失败' : null;
       });
+      _syncCountdownTicker();
+    }
+  }
+
+  Future<void> _resynchronizeRoundStatuses() async {
+    try {
+      final token = await ref.read(secureStorageProvider).getAuthToken();
+      if (!mounted || token == null || token.isEmpty) return;
+      await _loadRoundStatus(ref.read(lobbyRepositoryProvider), token);
+    } catch (error) {
+      debugPrint('[LobbySocket] timer resynchronization failed: $error');
+      if (mounted) setState(() => _statusError = '桌台状态加载失败');
     }
   }
 
@@ -510,11 +575,26 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   }
 
   Future<void> _openBaccaratDesk(int deskId) async {
-    await context.pushNamed<void>(
-      'baccaratDetail',
-      pathParameters: {'deskId': '$deskId'},
-    );
-    if (mounted) await _loadMemberProfile();
+    _pauseCountdowns();
+    try {
+      await context.pushNamed<void>(
+        'baccaratDetail',
+        pathParameters: {'deskId': '$deskId'},
+      );
+    } finally {
+      if (mounted) _resumeCountdowns();
+    }
+    if (!mounted) return;
+    await _loadMemberProfile();
+  }
+
+  Future<void> _openSettings() async {
+    _pauseCountdowns();
+    try {
+      await context.push(AppRoutes.settings);
+    } finally {
+      if (mounted) _resumeCountdowns();
+    }
   }
 
   Future<void> _loadMemberProfile() async {
@@ -571,7 +651,13 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   Widget build(BuildContext context) {
     final snapshot = ref.watch(lobbyPreloadProvider);
     final games = _games(snapshot.games);
-    final desks = _desks(snapshot.desks, games, _gameId, _rounds);
+    final desks = _desks(
+      snapshot.desks,
+      games,
+      _gameId,
+      _rounds,
+      _monotonicClock.elapsed,
+    );
     final ticker = snapshot.setting('web_bet_announcement');
     final lobbyLoadFailed = snapshot.failures.any(
       (failure) =>
@@ -579,101 +665,105 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     );
 
     return GoldenDarkBackground(
-      child: Column(
-        children: [
-          LobbyDashboardHeader(
-            account: _account,
-            balance: _balance,
-            onMenu: () => context.push(AppRoutes.settings),
-          ),
-          LobbyAnnouncementBanner(text: ticker),
-          LobbyGameCategoryTabs(
-            categories: games
-                .map(
-                  (game) => LobbyGameCategory(
-                    id: game.id,
-                    name: game.name,
-                    type: game.type,
-                  ),
-                )
-                .toList(growable: false),
-            selectedId: _gameId,
-            onSelected: (id) => setState(() => _gameId = id),
-          ),
-          if (_profileError != null)
-            LobbyStateMessage(
-              message: _profileError!,
-              error: true,
-              onRetry: () => _loadMemberProfile(),
+      useSafeArea: false,
+      child: ColoredBox(
+        color: const Color(0xFF080A06),
+        child: Column(
+          children: [
+            LobbyDashboardHeader(
+              account: _account,
+              balance: _balance,
+              onMenu: _openSettings,
             ),
-          if (_statusError != null)
-            LobbyStateMessage(
-              message: _statusError!,
-              error: true,
-              onRetry: () => _refreshLobby(),
-            ),
-          if (_realtimeError != null)
-            LobbyStateMessage(
-              message: _realtimeError!,
-              error: true,
-              onRetry: () => _connectLobbySocket(),
-            ),
-          if (lobbyLoadFailed && desks.isNotEmpty)
-            LobbyStateMessage(
-              message: '部分大厅数据加载失败，请重试',
-              error: true,
-              onRetry: () => _refreshLobby(),
-            ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: _refreshLobby,
-              color: CasinoColors.gold,
-              backgroundColor: const Color(0xFF211B12),
-              child: desks.isEmpty
-                  ? ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      children: [
-                        const SizedBox(height: 100),
-                        LobbyStateMessage(
-                          message: lobbyLoadFailed
-                              ? '大厅数据加载失败'
-                              : games.isEmpty
-                              ? '暂无游戏分类'
-                              : '暂无可用台桌',
-                          error: lobbyLoadFailed,
-                          onRetry: lobbyLoadFailed ? _refreshLobby : null,
-                        ),
-                      ],
-                    )
-                  : ListView.separated(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.only(bottom: 12),
-                      itemCount: desks.length,
-                      separatorBuilder: (_, _) => const SizedBox.shrink(),
-                      itemBuilder: (context, index) {
-                        final desk = desks[index];
-                        return LobbyGameTableSection(
-                          desk: _dashboardData(desk),
-                          isTrial: _trial,
-                          onEnter: () {
-                            if (desk.opensTableDetail) {
-                              unawaited(_openBaccaratDesk(desk.id));
-                            } else {
-                              showGoldDialog(
-                                context: context,
-                                kind: GoldDialogKind.info,
-                                title: desk.name,
-                                message: '该游戏暂不支持移动端牌桌',
-                              );
-                            }
-                          },
-                        );
-                      },
+            LobbyAnnouncementBanner(text: ticker),
+            LobbyGameCategoryTabs(
+              categories: games
+                  .map(
+                    (game) => LobbyGameCategory(
+                      id: game.id,
+                      name: game.name,
+                      type: game.type,
                     ),
+                  )
+                  .toList(growable: false),
+              selectedId: _gameId,
+              onSelected: (id) => setState(() => _gameId = id),
             ),
-          ),
-        ],
+            if (_profileError != null)
+              LobbyStateMessage(
+                message: _profileError!,
+                error: true,
+                onRetry: () => _loadMemberProfile(),
+              ),
+            if (_statusError != null)
+              LobbyStateMessage(
+                message: _statusError!,
+                error: true,
+                onRetry: () => _refreshLobby(),
+              ),
+            if (_realtimeError != null)
+              LobbyStateMessage(
+                message: _realtimeError!,
+                error: true,
+                onRetry: () => _connectLobbySocket(),
+              ),
+            if (lobbyLoadFailed && desks.isNotEmpty)
+              LobbyStateMessage(
+                message: '部分大厅数据加载失败，请重试',
+                error: true,
+                onRetry: () => _refreshLobby(),
+              ),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _refreshLobby,
+                color: CasinoColors.gold,
+                backgroundColor: const Color(0xFF211B12),
+                child: desks.isEmpty
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        children: [
+                          const SizedBox(height: 100),
+                          LobbyStateMessage(
+                            message: lobbyLoadFailed
+                                ? '大厅数据加载失败'
+                                : games.isEmpty
+                                ? '暂无游戏分类'
+                                : '暂无可用台桌',
+                            error: lobbyLoadFailed,
+                            onRetry: lobbyLoadFailed ? _refreshLobby : null,
+                          ),
+                        ],
+                      )
+                    : ListView.separated(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.only(bottom: 12),
+                        itemCount: desks.length,
+                        separatorBuilder: (_, _) => const SizedBox.shrink(),
+                        itemBuilder: (context, index) {
+                          final desk = desks[index];
+                          return LobbyGameTableSection(
+                            desk: _dashboardData(desk),
+                            isTrial: _trial,
+                            onEnter: () {
+                              if (desk.opensTableDetail) {
+                                unawaited(_openBaccaratDesk(desk.id));
+                              } else {
+                                showGoldDialog(
+                                  context: context,
+                                  kind: GoldDialogKind.info,
+                                  title: desk.name,
+                                  message: '该游戏暂不支持移动端牌桌',
+                                );
+                              }
+                            },
+                          );
+                        },
+                      ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -744,28 +834,70 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     int deskId, {
     required String? status,
     required int seconds,
+    bool bettingStarted = false,
   }) {
     if (!mounted || deskId <= 0) return;
+    Map<String, dynamic>? desk;
+    for (final row in ref.read(lobbyPreloadProvider).desks) {
+      if (_asInt(row['id']) == deskId) {
+        desk = row;
+        break;
+      }
+    }
+    final session = desk?['session'];
+    final round = desk?['last_round'];
+    _clockRevisions[deskId] = (_clockRevisions[deskId] ?? 0) + 1;
     setState(() {
-      _rounds[deskId] = _roundLive(deskId, status: status, seconds: seconds);
+      _rounds[deskId] = DeskCountdown.synchronize(
+        previous: _rounds[deskId],
+        deskId: deskId,
+        status: status,
+        remainingSeconds: seconds,
+        synchronizedAt: _monotonicClock.elapsed,
+        configuredDuration: _asInt(desk?['online_betting_count_down']) ?? 0,
+        sessionId: session is Map ? _asInt(session['id']) : null,
+        roundId: round is Map ? _asInt(round['id']) : null,
+        bettingStarted: bettingStarted,
+      );
     });
+    _syncCountdownTicker();
   }
 
-  _RoundLive _roundLive(
-    int id, {
-    required String? status,
-    required int seconds,
-  }) {
-    final previous = _rounds[id];
-    final betting = status == 'betting' && seconds > 0;
-    final window = !betting
-        ? 0
-        : previous != null &&
-              previous.status == 'betting' &&
-              previous.bettingWindow >= seconds
-        ? previous.bettingWindow
-        : seconds;
-    return _RoundLive(status: status, seconds: seconds, bettingWindow: window);
+  void _tickCountdowns() {
+    if (!mounted || _countdownsPaused) return;
+    if (!_rounds.values.any(
+      (clock) => clock.status == 'betting' && clock.synchronizedRemaining > 0,
+    )) {
+      _syncCountdownTicker();
+      return;
+    }
+    setState(() {});
+    _syncCountdownTicker();
+  }
+
+  void _syncCountdownTicker() {
+    if (_countdownsPaused ||
+        !_rounds.values.any(
+          (clock) => clock.isActiveAt(_monotonicClock.elapsed),
+        )) {
+      _countdownTicker.stop();
+    } else {
+      _countdownTicker.start();
+    }
+  }
+
+  void _pauseCountdowns() {
+    _countdownsPaused = true;
+    _countdownTicker.stop();
+  }
+
+  void _resumeCountdowns() {
+    _countdownsPaused = false;
+    _syncCountdownTicker();
+    if (_roundStatusResyncPending) {
+      _roundStatusResyncPending = false;
+      unawaited(_resynchronizeRoundStatuses());
+    }
   }
 }
 
@@ -856,7 +988,8 @@ List<_DeskItem> _desks(
   List<Map<String, dynamic>> raw,
   List<_GameItem> games,
   int gameId,
-  Map<int, _RoundLive> rounds,
+  Map<int, DeskCountdown> rounds,
+  Duration now,
 ) {
   final gameById = {for (final game in games) game.id: game};
   String? selectedType;
@@ -888,6 +1021,7 @@ List<_DeskItem> _desks(
     final fallback = lastRound is Map ? lastRound['status']?.toString() : null;
     final live = rounds[id];
     final status = live?.status ?? fallback;
+    final remainingSeconds = live?.remainingAt(now) ?? 0;
     desks.add(
       _DeskItem(
         id: id,
@@ -902,10 +1036,12 @@ List<_DeskItem> _desks(
         resultCount: roundResults.length,
         results: List.unmodifiable(roundResults),
         status: status,
-        statusLabel: _statusLabel(status, live?.seconds ?? 0),
+        statusLabel: _statusLabel(status, remainingSeconds),
         shuffling: deskIsShuffling(row),
-        remainingSeconds: status == 'betting' ? (live?.seconds ?? 0) : 0,
-        bettingSeconds: status == 'betting' ? (live?.bettingWindow ?? 0) : 0,
+        remainingSeconds: status == 'betting' ? remainingSeconds : 0,
+        bettingSeconds: status == 'betting'
+            ? live?.initialBettingDuration ?? 0
+            : 0,
       ),
     );
   }
@@ -926,20 +1062,6 @@ String _statusLabel(String? status, int seconds) {
   };
   if (status == 'betting' && seconds > 0) return '$label $seconds';
   return label;
-}
-
-class _RoundLive {
-  const _RoundLive({
-    required this.status,
-    required this.seconds,
-    required this.bettingWindow,
-  });
-
-  final String? status;
-  final int seconds;
-
-  /// Longest remaining time seen for the current betting round.
-  final int bettingWindow;
 }
 
 int? _asInt(Object? value) {

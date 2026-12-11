@@ -12,6 +12,7 @@ class GameTableProfile {
     required this.askRoadLabels,
     required this.board,
     required this.boardResultKeys,
+    this.askRoadPredictionValidity,
   });
 
   final String gameType;
@@ -22,6 +23,10 @@ class GameTableProfile {
   final List<GameTableAskLabel> askRoadLabels;
   final GameTableBoard board;
 
+  /// Optional fixed Ask Road lifetime; null uses the active countdown, or a
+  /// 10-second fallback when no countdown is available.
+  final Duration? askRoadPredictionValidity;
+
   /// Result keys read by the current board, in the order that board places them.
   final List<String> boardResultKeys;
 
@@ -31,7 +36,7 @@ class GameTableProfile {
     gameType: 'BACCARAT',
     allowedResultKeys: {'banker', 'player', 'tie', 'bankerPair', 'playerPair'},
     mainResultKeys: {'banker', 'player', 'tie'},
-    limitKeyOrder: ['player', 'banker', 'tie', 'bankerPair', 'playerPair'],
+    limitKeyOrder: ['banker', 'player', 'tie', 'bankerPair', 'playerPair'],
     footerLabels: [
       GameTableFooterLabel(resultKey: 'banker', label: '庄'),
       GameTableFooterLabel(resultKey: 'player', label: '闲'),

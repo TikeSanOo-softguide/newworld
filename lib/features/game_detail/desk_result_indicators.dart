@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../lobby/desk_name.dart';
+
 /// One cross-desk result notice. The open desk's badge is a different value.
 @immutable
 class CrossDeskNotice {
@@ -51,9 +53,12 @@ String formatCrossDeskDeskLabel(Map<String, dynamic>? desk) {
   final game = desk['game'];
   final gameName = game is Map ? game['name']?.toString() ?? '' : '';
   final number = (desk['desk_no'] ?? desk['name'])?.toString() ?? '';
-  final body = '$gameName$number';
-  if (body.isEmpty) return '台';
-  return body.endsWith('台') ? body : '$body台';
+  final label = formatDeskDisplayName(
+    gameName: gameName,
+    deskName: number,
+    suffix: '台',
+  );
+  return label.isEmpty ? '台' : label;
 }
 
 /// Amount text for the bar and the pill. No leading plus.

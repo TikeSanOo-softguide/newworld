@@ -1,9 +1,9 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../camera_playback.dart';
+import '../detail_layout_breakpoints.dart';
 import '../detail_status_notice.dart';
 import '../whep_playback.dart';
 import 'camera_surface.dart';
@@ -27,6 +27,7 @@ class BaccaratVideoPanel extends StatefulWidget {
     required this.onBack,
     required this.onSwitchTable,
     required this.onSwitchCamera,
+    this.onDismissLimits,
     required this.soundEnabled,
     required this.onSoundChanged,
     this.onToggleLimits,
@@ -48,7 +49,7 @@ class BaccaratVideoPanel extends StatefulWidget {
   final String status;
   final int remainingSeconds;
 
-  /// Desk betting window. The ring uses this, or the highest tick seen.
+  /// Initial betting duration used as the countdown progress denominator.
   final int countdownSeconds;
   final String? ticker;
   final CameraPlayback playback;
@@ -61,6 +62,7 @@ class BaccaratVideoPanel extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onSwitchTable;
   final VoidCallback onSwitchCamera;
+  final VoidCallback? onDismissLimits;
   final bool soundEnabled;
   final ValueChanged<bool> onSoundChanged;
   final VoidCallback? onToggleLimits;
@@ -99,9 +101,8 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
   int _countdownWindow = 0;
 
   static const TextStyle _headerStyle = TextStyle(
-    // match the reference screenshot: white text, 12‑sp, medium weight
     color: Colors.white,
-    fontSize: 12,
+    fontSize: 16,
     height: 1.2,
     fontWeight: FontWeight.w500,
   );
@@ -141,6 +142,36 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
         final height = constraints.maxHeight.isFinite
             ? constraints.maxHeight
             : width * 0.62;
+        final compact = width < detailCompactWidthBreakpoint;
+        final headerHeight = compact ? 24.0 : 42.0;
+        final headerStyle = _headerStyle.copyWith(
+          fontSize: compact ? 12 : _headerStyle.fontSize,
+        );
+        final deskName = Text(
+          widget.deskName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: headerStyle,
+        );
+        final roundLabel =
+            widget.roundLabel == null || widget.roundLabel!.trim().isEmpty
+            ? null
+            : Text(
+                widget.roundLabel!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: headerStyle,
+              );
+        final railWidth = compact ? 48.0 : 92.0;
+        final safeTop = MediaQuery.paddingOf(context).top;
+        final limitButtonTop = safeTop + (compact ? headerHeight + 1 : 36);
+        final limitButtonHeight = compact ? 20.0 : 31.0;
+        final limitButtonWidth = width * 0.156;
+        final limitListWidth = width * 0.44;
+        final limitListFontSize = compact
+            ? (width * 0.042).clamp(15.0, 17.0).toDouble()
+            : (width * 0.03125).clamp(16.0, 24.0).toDouble();
+        const limitTapRegionGroup = 'video-limit-selection';
         return SizedBox(
           width: constraints.maxWidth.isFinite ? width : null,
           height: height,
@@ -153,7 +184,9 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
                 if (statusLine != null)
                   Center(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 72),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: compact ? width * 0.12 : 72,
+                      ),
                       child: Text(
                         statusLine,
                         key: const ValueKey('video-playback-status'),
@@ -179,42 +212,44 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
                   left: 0,
                   right: 0,
                   top: MediaQuery.of(context).padding.top,
-                  height: 27,
+                  height: headerHeight,
                   child: Container(
+                    key: const ValueKey('video-announcement-header'),
                     color: Colors.black,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 0 : 10,
+                      vertical: compact ? 0 : 4,
                     ),
                     child: Row(
                       children: [
-                        // Fixed desk name
-                        Text(
-                          widget.deskName,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: width * (compact ? 0.58 : 0.50),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(child: deskName),
+                              if (roundLabel != null) ...[
+                                SizedBox(width: compact ? 6 : 20),
+                                Flexible(child: roundLabel),
+                              ],
+                            ],
                           ),
                         ),
-                        const SizedBox(width: 20),
-                        // Fixed round label (may be null/empty)
-                        if (widget.roundLabel != null &&
-                            widget.roundLabel!.trim().isNotEmpty)
-                          Text(
-                            widget.roundLabel!,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                            ),
-                          ),
-                        if (widget.roundLabel != null &&
-                            widget.roundLabel!.trim().isNotEmpty)
-                          const SizedBox(width: 8),
-                        // Scrolling ticker
+                        SizedBox(width: compact ? 4 : 8),
                         Expanded(
                           child: IgnorePointer(
                             ignoring: true,
-                            child: _AnnouncementMarquee(text: widget.ticker),
+                            child: _AnnouncementMarquee(
+                              key: const ValueKey(
+                                'video-announcement-viewport',
+                              ),
+                              text: widget.ticker,
+                              style: headerStyle.copyWith(
+                                fontSize: compact ? 12 : headerStyle.fontSize,
+                              ),
+                            ),
                           ),
                         ),
                       ],
@@ -222,15 +257,27 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
                   ),
                 ),
                 Positioned(
-                  left: 8,
-                  top: MediaQuery.of(context).padding.top + 22 + 4,
-                  child: _LimitButton(onPressed: widget.onToggleLimits),
+                  left: 2,
+                  top: limitButtonTop,
+                  width: limitButtonWidth,
+                  height: limitButtonHeight,
+                  child: TapRegion(
+                    groupId: limitTapRegionGroup,
+                    onTapOutside:
+                        !widget.limitsOpen || widget.onDismissLimits == null
+                        ? null
+                        : (_) => widget.onDismissLimits?.call(),
+                    child: _LimitButton(
+                      onPressed: widget.onToggleLimits,
+                      compact: compact,
+                    ),
+                  ),
                 ),
                 if (widget.cameraMenuOpen && widget.cameraOptions.isNotEmpty)
                   Positioned(
                     left: 4,
-                    right: 52,
-                    top: (height * 0.29 - 14.0)
+                    right: compact ? railWidth + 8 : 98,
+                    top: (height * (compact ? 0.36 : 0.35) - 14.0)
                         .clamp(18.0, math.max(18.0, height - 30.0))
                         .toDouble(),
                     height: 28.0,
@@ -241,64 +288,76 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
                   ),
                 if (widget.limitsOpen)
                   Positioned(
-                    left: 8,
-                    top: 64,
-                    child: _LimitList(lines: widget.limitLines),
+                    left: 0,
+                    top: limitButtonTop + limitButtonHeight,
+                    width: limitListWidth,
+                    child: TapRegion(
+                      groupId: limitTapRegionGroup,
+                      child: _LimitList(
+                        lines: widget.limitLines,
+                        fontSize: limitListFontSize,
+                        verticalPadding: compact ? 6 : 8,
+                      ),
+                    ),
                   ),
                 Positioned(
-                  right: 2,
+                  right: 8,
                   top: 0,
                   bottom: 0,
-                  width: 50,
+                  width: railWidth,
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: [
                       _railAt(
                         height,
-                        0.17,
-                        32,
+                        compact ? 0.22 : 0.21,
+                        compact ? 36 : 58,
                         _RailTap(
                           label: '返回',
                           onPressed: widget.onBack,
-                          child: const SizedBox(
-                            width: 34,
-                            height: 30,
+                          child: SizedBox(
+                            key: const ValueKey('video-rail-back'),
+                            width: compact ? 36 : 60,
+                            height: compact ? 32 : 48,
                             child: CustomPaint(painter: _ReturnArrowPainter()),
                           ),
                         ),
                       ),
                       _railAt(
                         height,
-                        0.29,
-                        28,
+                        compact ? 0.36 : 0.35,
+                        compact ? 36 : 56,
                         _CameraSwapButton(
                           label: widget.cameraCount > 1
                               ? widget.cameraLabel
                               : '切换画面',
+                          compact: compact,
                           onPressed: widget.onSwitchCamera,
                         ),
                       ),
                       _railAt(
                         height,
-                        0.45,
-                        38,
+                        compact ? 0.55 : 0.53,
+                        compact ? 48 : 84,
                         _StatusOrb(
                           label: _statusText,
                           countdown: _greenNumber,
                           progress: _ringProgress,
+                          compact: compact,
                         ),
                       ),
                       _railAt(
                         height,
-                        0.60,
-                        34,
+                        compact ? 0.73 : 0.71,
+                        compact ? 38 : 68,
                         _RailTap(
                           label: '声音',
                           onPressed: () =>
                               widget.onSoundChanged(!widget.soundEnabled),
                           child: SizedBox(
-                            width: 36,
-                            height: 32,
+                            key: const ValueKey('video-rail-speaker'),
+                            width: compact ? 40 : 64,
+                            height: compact ? 36 : 58,
                             child: CustomPaint(
                               painter: _SpeakerPainter(
                                 muted: !widget.soundEnabled,
@@ -309,9 +368,12 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
                       ),
                       _railAt(
                         height,
-                        0.75,
-                        44,
-                        _TableSwitchButton(onPressed: widget.onSwitchTable),
+                        compact ? 0.91 : 0.92,
+                        compact ? 48 : 90,
+                        _TableSwitchButton(
+                          compact: compact,
+                          onPressed: widget.onSwitchTable,
+                        ),
                       ),
                     ],
                   ),
@@ -331,10 +393,9 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
 
   double get _ringProgress {
     if (!_greenNumber) return 0;
-    final total = math.max(
-      widget.countdownSeconds,
-      math.max(_countdownWindow, widget.remainingSeconds),
-    );
+    final total = widget.countdownSeconds > 0
+        ? widget.countdownSeconds
+        : _countdownWindow;
     if (total <= 0) return 0;
     return (widget.remainingSeconds / total).clamp(0.0, 1.0);
   }
@@ -465,7 +526,7 @@ class _LandscapeStatusNotice extends StatelessWidget {
     );
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0x80333333),
+        color: detailStatusNoticeBackgroundColor,
         borderRadius: detailRepeatNotice(text)
             ? BorderRadius.circular(4)
             : null,
@@ -528,7 +589,7 @@ class _LandscapeRoundBadge extends StatelessWidget {
                   Text(
                     second,
                     style: line.copyWith(
-                      fontSize: 18,
+                      fontSize: 16,
                       fontWeight: FontWeight.w700,
                       color: detailIsNote
                           ? const Color(0xFFFFFFFF)
@@ -557,9 +618,14 @@ Widget _railAt(double videoHeight, double center, double slot, Widget child) {
 }
 
 class _AnnouncementMarquee extends StatefulWidget {
-  const _AnnouncementMarquee({required this.text});
+  const _AnnouncementMarquee({
+    super.key,
+    required this.text,
+    required this.style,
+  });
 
   final String? text;
+  final TextStyle style;
 
   @override
   State<_AnnouncementMarquee> createState() => _AnnouncementMarqueeState();
@@ -603,11 +669,10 @@ class _AnnouncementMarqueeState extends State<_AnnouncementMarquee>
 
   @override
   Widget build(BuildContext context) {
-    final style = _BaccaratVideoPanelState._headerStyle;
     final message = widget.text?.trim() ?? '';
     if (message.isEmpty) return const SizedBox.expand();
     final painter = TextPainter(
-      text: TextSpan(text: message, style: style),
+      text: TextSpan(text: message, style: widget.style),
       maxLines: 1,
       textDirection: TextDirection.ltr,
       textScaler: MediaQuery.textScalerOf(context),
@@ -631,7 +696,7 @@ class _AnnouncementMarqueeState extends State<_AnnouncementMarquee>
               alignment: Alignment.centerLeft,
               minWidth: 0,
               maxWidth: double.infinity,
-              child: Text(message, maxLines: 1, style: style),
+              child: Text(message, maxLines: 1, style: widget.style),
             ),
           );
         },
@@ -641,9 +706,10 @@ class _AnnouncementMarqueeState extends State<_AnnouncementMarquee>
 }
 
 class _LimitButton extends StatelessWidget {
-  const _LimitButton({required this.onPressed});
+  const _LimitButton({required this.onPressed, required this.compact});
 
   final VoidCallback? onPressed;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -652,13 +718,12 @@ class _LimitButton extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
       child: InkWell(
         onTap: onPressed,
-        child: const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Center(
           child: Text(
             '限红',
             style: TextStyle(
               color: Color(0xFF3E2A12),
-              fontSize: 12,
+              fontSize: compact ? 13 : 14,
               height: 1.1,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.0,
@@ -671,17 +736,23 @@ class _LimitButton extends StatelessWidget {
 }
 
 class _LimitList extends StatelessWidget {
-  const _LimitList({required this.lines});
+  const _LimitList({
+    required this.lines,
+    required this.fontSize,
+    required this.verticalPadding,
+  });
 
   final List<String> lines;
+  final double fontSize;
+  final double verticalPadding;
 
   @override
   Widget build(BuildContext context) {
     final rows = lines.isEmpty ? const ['限红以服务器设置为准'] : lines;
     return Container(
-      constraints: const BoxConstraints(maxWidth: 168),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      color: const Color(0xCC101418),
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(horizontal: 8, vertical: verticalPadding),
+      color: const Color(0x99000000),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -689,7 +760,12 @@ class _LimitList extends StatelessWidget {
           for (final line in rows)
             Text(
               line,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
+              softWrap: true,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: fontSize,
+                height: 1.15,
+              ),
             ),
         ],
       ),
@@ -702,11 +778,13 @@ class _StatusOrb extends StatelessWidget {
     required this.label,
     required this.countdown,
     required this.progress,
+    required this.compact,
   });
 
   final String label;
   final bool countdown;
   final double progress;
+  final bool compact;
 
   static const _green = Color(0xFF3DDC6A);
   static const _red = Color(0xFFE34242);
@@ -714,39 +792,66 @@ class _StatusOrb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final number = int.tryParse(label) != null;
+    final size = compact ? 44.0 : 80.0;
+    final stroke = compact ? 2.5 : 3.5;
     return SizedBox(
       key: ValueKey(countdown ? 'video-countdown' : 'video-status'),
-      width: 38,
-      height: 38,
-      child: CustomPaint(
-        painter: countdown
-            ? _CountdownArcPainter(progress: progress, color: _green)
-            : const _StatusRingPainter(color: _red),
-        child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: number ? 16 : (label.length > 2 ? 11 : 13),
-              fontWeight: FontWeight.w700,
-              height: 1,
+      width: size,
+      height: size,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Padding(
+            padding: EdgeInsets.all(stroke),
+            child: const DecoratedBox(
+              decoration: BoxDecoration(
+                color: detailStatusNoticeBackgroundColor,
+                shape: BoxShape.circle,
+              ),
             ),
           ),
-        ),
+          CustomPaint(
+            painter: countdown
+                ? _CountdownArcPainter(
+                    progress: progress,
+                    color: _green,
+                    strokeWidth: stroke,
+                  )
+                : _StatusRingPainter(color: _red, strokeWidth: stroke),
+            child: Center(
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: compact
+                      ? (number ? 17 : (label.length > 2 ? 12 : 14))
+                      : (number ? 28 : (label.length > 2 ? 18 : 22)),
+                  fontWeight: FontWeight.w700,
+                  height: 1,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
 class _CountdownArcPainter extends CustomPainter {
-  const _CountdownArcPainter({required this.progress, required this.color});
+  const _CountdownArcPainter({
+    required this.progress,
+    required this.color,
+    this.strokeWidth = 3.5,
+  });
 
   final double progress;
   final Color color;
+  final double strokeWidth;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const stroke = 2.5;
+    final stroke = strokeWidth;
     final rect = Offset.zero & size;
     final sweep = -2 * math.pi * progress.clamp(0.0, 1.0);
     if (sweep == 0) return;
@@ -765,18 +870,21 @@ class _CountdownArcPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CountdownArcPainter oldDelegate) {
-    return oldDelegate.progress != progress || oldDelegate.color != color;
+    return oldDelegate.progress != progress ||
+        oldDelegate.color != color ||
+        oldDelegate.strokeWidth != strokeWidth;
   }
 }
 
 class _StatusRingPainter extends CustomPainter {
-  const _StatusRingPainter({required this.color});
+  const _StatusRingPainter({required this.color, this.strokeWidth = 3.5});
 
   final Color color;
+  final double strokeWidth;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const stroke = 2.5;
+    final stroke = strokeWidth;
     final rect = (Offset.zero & size).deflate(stroke);
     canvas.drawArc(
       rect,
@@ -792,34 +900,45 @@ class _StatusRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _StatusRingPainter oldDelegate) {
-    return oldDelegate.color != color;
+    return oldDelegate.color != color || oldDelegate.strokeWidth != strokeWidth;
   }
 }
 
 class _TableSwitchButton extends StatelessWidget {
-  const _TableSwitchButton({required this.onPressed});
+  const _TableSwitchButton({required this.onPressed, required this.compact});
 
   final VoidCallback onPressed;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return _RailTap(
       label: '切换台桌',
       onPressed: onPressed,
-      child: const SizedBox(
-        width: 44,
-        height: 44,
-        child: CustomPaint(
-          painter: _CycleArrowPainter(),
-          child: Center(
-            child: Text(
-              '切换\n台桌',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 9,
-                height: 1.05,
-                fontWeight: FontWeight.w600,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          color: detailStatusNoticeBackgroundColor,
+          shape: BoxShape.circle,
+        ),
+        child: SizedBox(
+          key: const ValueKey('video-rail-table-switch'),
+          width: compact ? 44 : 84,
+          height: compact ? 44 : 84,
+          child: Padding(
+            padding: EdgeInsets.all(compact ? 3 : 5),
+            child: CustomPaint(
+              painter: const _CycleArrowPainter(),
+              child: Center(
+                child: Text(
+                  '切换\n台桌',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: compact ? 10.5 : 17,
+                    height: 1.05,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ),
           ),
@@ -913,9 +1032,14 @@ class _CameraOptionButton extends StatelessWidget {
 }
 
 class _CameraSwapButton extends StatelessWidget {
-  const _CameraSwapButton({required this.label, required this.onPressed});
+  const _CameraSwapButton({
+    required this.label,
+    required this.compact,
+    required this.onPressed,
+  });
 
   final String label;
+  final bool compact;
   final VoidCallback onPressed;
 
   @override
@@ -925,23 +1049,24 @@ class _CameraSwapButton extends StatelessWidget {
       onPressed: onPressed,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: const Color(0xCC000000),
-          borderRadius: BorderRadius.circular(10),
+          color: detailStatusNoticeBackgroundColor,
+          borderRadius: BorderRadius.circular(24),
         ),
-        child: const SizedBox(
-          width: 42,
-          height: 26,
+        child: SizedBox(
+          key: const ValueKey('video-rail-camera-swap'),
+          width: compact ? 48 : 88,
+          height: compact ? 34 : 50,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               CustomPaint(
-                size: Size(30, 8),
-                painter: _FlatArrowPainter(pointsRight: true),
+                size: Size(compact ? 36 : 60, compact ? 8 : 12),
+                painter: const _FlatArrowPainter(pointsRight: true),
               ),
-              SizedBox(height: 3),
+              SizedBox(height: compact ? 2 : 4),
               CustomPaint(
-                size: Size(30, 8),
-                painter: _FlatArrowPainter(pointsRight: false),
+                size: Size(compact ? 36 : 60, compact ? 8 : 12),
+                painter: const _FlatArrowPainter(pointsRight: false),
               ),
             ],
           ),

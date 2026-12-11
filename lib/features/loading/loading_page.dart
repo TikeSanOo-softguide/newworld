@@ -7,6 +7,8 @@ import '../../core/router/app_router.dart';
 import '../../core/storage/secure_storage.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/twinkling_logo.dart';
+import '../auth/auth_service.dart';
+import '../auth/no_bet_auto_logout_watcher.dart';
 import '../preload/lobby_preload.dart';
 
 class LoadingPage extends ConsumerStatefulWidget {
@@ -48,12 +50,22 @@ class _LoadingPageState extends ConsumerState<LoadingPage> {
     if (!mounted) return;
 
     final secure = ref.read(secureStorageProvider);
-    final hasSession = await secure.hasValidSession();
+    final auth = ref.read(authServiceProvider);
+    final hasSession = await auth.restoreSession();
     if (!mounted) return;
     if (!hasSession) {
       context.go(AppRoutes.login);
       return;
     }
+    final token = await secure.getAuthToken();
+    final userId = await secure.getUserId();
+    if (!mounted) return;
+    ref
+        .read(noBetAutoLogoutWatcherProvider.notifier)
+        .startSession(
+          token: token ?? '',
+          memberUserId: int.tryParse(userId ?? ''),
+        );
     final oldUser = await secure.getOldUserFlag();
     if (!mounted) return;
     context.go(oldUser ? AppRoutes.lobby : AppRoutes.changePassword);

@@ -3,10 +3,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../desk_name.dart';
 import '../models/lobby_dashboard_data.dart';
 import '../roadmap/roadmap_board.dart';
 import '../roadmap/roadmap_metrics.dart';
-import '../roadmap/roadmap_models.dart';
+import '../realtime/desk_betting_clock.dart';
 
 export '../roadmap/roadmap_metrics.dart';
 
@@ -15,14 +16,14 @@ const listShuffleBoardColor = Color(0xFF808483);
 const listShuffleLineColor = Color(0xFF565A59);
 
 const _lobbyGold = Color(0xFFF0CC79);
-const _lobbyReferenceWidth = 640.0;
+const _lobbyReferenceWidth = 480.0;
 
-/// Sizes below match the 640-wide lobby reference. Other widths scale them so
-/// the header, tabs, and announcement keep that proportion to the roads.
+/// Chrome sizes are calibrated to a 480 logical-pixel viewport width.
+/// Other widths scale them with the same proportions as the roadmap boards.
 double lobbyChromeScale(BuildContext context) {
   final width = MediaQuery.sizeOf(context).width;
   if (width <= 0) return 1;
-  return (width / _lobbyReferenceWidth).clamp(0.6, 1.7);
+  return (width / _lobbyReferenceWidth).clamp(0.6, 1.35);
 }
 
 class LobbyDashboardHeader extends StatelessWidget {
@@ -39,25 +40,28 @@ class LobbyDashboardHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
     final scale = lobbyChromeScale(context);
+    final headerHeight = width >= 480 ? 140.0 : (84 * scale).clamp(84.0, 140.0);
     final userStyle = TextStyle(
-      color: const Color(0xFFF4F1EA),
-      fontSize: 15 * scale,
+      color: const Color(0xFFC9C9C9),
+      fontSize: width >= 480 ? 21 : 15 * scale,
       height: 1.15,
     );
     return Container(
+      height: headerHeight,
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF050301), Color(0xFF100E0A), Color(0xFF2A2214)],
+          colors: [Color(0xFF050505), Color(0xFF080808), Color(0xFF060606)],
         ),
       ),
       padding: EdgeInsets.fromLTRB(
-        12 * scale,
-        16 * scale,
-        8 * scale,
+        10 * scale,
+        15 * scale,
         14 * scale,
+        13 * scale,
       ),
       child: Row(
         children: [
@@ -82,14 +86,14 @@ class LobbyDashboardHeader extends StatelessWidget {
               ],
             ),
           ),
-          Image.asset(AppAssets.logo, width: 46 * scale, height: 46 * scale),
+          Image.asset(AppAssets.logo, width: 56 * scale, height: 56 * scale),
           SizedBox(width: 6 * scale),
           Text(
             '新世界在线',
             maxLines: 1,
             style: TextStyle(
               color: _lobbyGold,
-              fontSize: 22 * scale,
+              fontSize: 32 * scale,
               fontWeight: FontWeight.w700,
               height: 1,
             ),
@@ -106,7 +110,7 @@ class LobbyDashboardHeader extends StatelessWidget {
                   minWidth: 36 * scale,
                   minHeight: 36 * scale,
                 ),
-                icon: _MenuMark(size: 32 * scale, color: _lobbyGold),
+                icon: _MenuMark(size: 42 * scale, color: _lobbyGold),
               ),
             ),
           ),
@@ -202,14 +206,15 @@ class _LobbyAnnouncementBannerState extends State<LobbyAnnouncementBanner>
   @override
   Widget build(BuildContext context) {
     final message = _message;
+    final width = MediaQuery.sizeOf(context).width;
     final scale = lobbyChromeScale(context);
     return Container(
-      height: 64 * scale,
-      margin: EdgeInsets.fromLTRB(4, 4 * scale, 4, 6 * scale),
+      height: width >= 480 ? 64 : 62,
+      margin: EdgeInsets.fromLTRB(2, 7 * scale, 2, 6 * scale),
       padding: EdgeInsets.symmetric(horizontal: 10 * scale),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1406),
-        border: Border.all(color: const Color(0xFF9A7A37), width: 1.5),
+        color: const Color(0xFF100F0A),
+        border: Border.all(color: const Color(0xFF766438), width: 1),
       ),
       child: Row(
         children: [
@@ -225,7 +230,7 @@ class _LobbyAnnouncementBannerState extends State<LobbyAnnouncementBanner>
                 builder: (context, constraints) {
                   final style = TextStyle(
                     color: Colors.white,
-                    fontSize: 17 * scale,
+                    fontSize: 19 * scale,
                     fontWeight: FontWeight.w700,
                     height: 1,
                   );
@@ -289,11 +294,13 @@ class LobbyGameCategoryTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
     final scale = lobbyChromeScale(context);
+    final height = width >= 480 ? 72.0 : (54 * scale).clamp(48.0, 54.0);
     return SizedBox(
-      height: 62 * scale,
+      height: height,
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 2 * scale),
+        padding: EdgeInsets.symmetric(horizontal: 0.5 * scale),
         child: Row(
           children: [
             Expanded(
@@ -333,21 +340,22 @@ class _CategoryTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
     final scale = lobbyChromeScale(context);
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 1.5 * scale),
+      padding: EdgeInsets.symmetric(horizontal: 2.5 * scale),
       child: InkWell(
         onTap: onTap,
         child: Container(
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            border: Border.all(color: const Color(0xFF8A703D), width: 1),
+            border: Border.all(color: const Color(0xFF9A7A37), width: 1.2),
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: selected
-                  ? const [Color(0xFF243C52), Color(0xFF5C849C)]
-                  : const [Color(0xFF162A40), Color(0xFF3E6078)],
+                  ? const [Color(0xFF526D7D), Color(0xFF8FA7B3)]
+                  : const [Color(0xFF1D3449), Color(0xFF496A80)],
             ),
           ),
           child: Text(
@@ -355,8 +363,8 @@ class _CategoryTab extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 20 * scale,
+              color: selected ? Colors.white : Colors.black,
+              fontSize: width >= 480 ? 24 : 20 * scale,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
             ),
           ),
@@ -383,9 +391,17 @@ class LobbyGameTableSection extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final rowWidth = math.max(0.0, constraints.maxWidth - 3);
-        final beadCellWidth = RoadmapBoardSpacing.detail.beadCellWidth(
-          rowWidth,
-        );
+        final displayScale = (rowWidth / _lobbyReferenceWidth).clamp(0.6, 1.35);
+        final width = constraints.maxWidth;
+        final boardSpacing = desk.shuffling
+            ? const RoadmapBoardSpacing(
+                marginOverBeadCell: detailBoardMarginOverBeadCell,
+                boardGapOverBeadCell: detailBoardGapOverBeadCell,
+                sectionGapOverBeadCell: detailSectionGapOverBeadCell,
+                beadCellHeightOverWidth: 0.87,
+              )
+            : RoadmapBoardSpacing.lobbyList;
+        final beadCellWidth = boardSpacing.beadCellWidth(rowWidth);
         final markScale = (beadCellWidth / 32).clamp(0.6, 1.7);
         final boardColor = desk.shuffling
             ? listShuffleBoardColor
@@ -397,40 +413,47 @@ class LobbyGameTableSection extends StatelessWidget {
           onTap: onEnter,
           behavior: HitTestBehavior.opaque,
           child: Container(
-            margin: EdgeInsets.only(bottom: 4 * markScale),
+            margin: EdgeInsets.only(
+              bottom: (4 * displayScale).clamp(4.0, 10.0),
+            ),
             decoration: const BoxDecoration(color: Color(0xFF050505)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Container(
-                  height: 36 * markScale,
-                  padding: EdgeInsets.symmetric(horizontal: 8 * markScale),
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [Color(0xFF191710), Color(0xFF080807)],
-                    ),
+                  height: width >= 480
+                      ? 54
+                      : (48 * displayScale).clamp(48.0, 54.0),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: (8 * displayScale).clamp(8.0, 12.0),
                   ),
+                  decoration: const BoxDecoration(color: Color(0xFF050505)),
                   child: Row(
                     children: [
                       Expanded(
-                        flex: 2,
+                        flex: 4,
                         child: Text(
-                          '${desk.gameName}${desk.name}',
+                          formatDeskDisplayName(
+                            gameName: desk.gameName,
+                            deskName: desk.name,
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: const Color(0xFFF1E7D2),
-                            fontSize: 16 * markScale,
+                            color: const Color(0xFFE6E2D9),
+                            fontSize: width >= 480
+                                ? 28
+                                : (24 * displayScale).clamp(16.0, 21.0),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                       for (final statistic in desk.statistics)
                         Expanded(
-                          flex: 1,
+                          flex: 3,
                           child: _StatisticText(
                             statistic: statistic,
-                            scale: markScale,
+                            scale: displayScale,
                           ),
                         ),
                     ],
@@ -438,7 +461,8 @@ class LobbyGameTableSection extends StatelessWidget {
                 ),
                 _BettingProgressBar(
                   progress: _bettingFill(desk),
-                  height: (beadCellWidth * 0.16).clamp(3.0, 7.0),
+                  betting: desk.status == 'betting',
+                  height: width >= 480 ? 3 : 2,
                 ),
                 Padding(
                   padding: const EdgeInsets.only(right: 3),
@@ -453,6 +477,8 @@ class LobbyGameTableSection extends StatelessWidget {
                         secondBigRoad: desk.secondBigRoad,
                         boardColor: boardColor,
                         lineColor: lineColor,
+                        spacing: boardSpacing,
+                        gridLineWidth: 1,
                       ),
                       if (isTrial || desk.shuffling)
                         Positioned.fill(
@@ -533,16 +559,19 @@ class _StatisticText extends StatelessWidget {
         fit: BoxFit.scaleDown,
         child: RichText(
           text: TextSpan(
-            style: TextStyle(fontSize: 14 * scale),
+            style: TextStyle(
+              fontSize: (20 * scale).clamp(14.0, 20.0),
+              fontWeight: FontWeight.w500,
+            ),
             children: [
               TextSpan(
                 text: '${statistic.label}:',
-                style: TextStyle(color: _roadColor(statistic.color)),
+                style: const TextStyle(color: Color(0xFFE0E0E0)),
               ),
               TextSpan(
                 text: '${statistic.count}',
                 style: TextStyle(
-                  color: _roadColor(statistic.color),
+                  color: const Color(0xFFE0E0E0),
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -554,8 +583,8 @@ class _StatisticText extends StatelessWidget {
   }
 }
 
-/// 试玩中 sits on the center of the whole right-hand roadmap. While shuffling,
-/// 洗牌中... stays above that same stamp so the stamp does not move.
+/// 试玩中 stays centered over the table. The shuffle label is offset above and
+/// to the left, matching the reference's separate loading-label placement.
 class _ListRoadStamp extends StatelessWidget {
   const _ListRoadStamp({
     required this.shuffling,
@@ -580,7 +609,7 @@ class _ListRoadStamp extends StatelessWidget {
         children: [
           stamp!,
           Transform.translate(
-            offset: Offset(0, -cellWidth * 1.6),
+            offset: Offset(-cellWidth * 2.4, -cellWidth * 1.8),
             child: label,
           ),
         ],
@@ -600,7 +629,7 @@ class _ShufflingLabel extends StatelessWidget {
       '洗牌中...',
       style: TextStyle(
         color: const Color(0xF2F20300),
-        fontSize: cellWidth * 2.05,
+        fontSize: (cellWidth * 1.9).clamp(22.0, 38.0),
         fontStyle: FontStyle.italic,
         fontWeight: FontWeight.w800,
         height: 1,
@@ -609,22 +638,24 @@ class _ShufflingLabel extends StatelessWidget {
   }
 }
 
-const _trialStampColor = Color(0xF2C44746);
+const _trialStampColor = Color(0x9AC44746);
 
 double _bettingFill(LobbyDeskDashboardData desk) {
-  if (desk.shuffling ||
-      desk.status != 'betting' ||
-      desk.bettingSeconds <= 0 ||
-      desk.remainingSeconds <= 0) {
-    return 0;
-  }
-  return (desk.remainingSeconds / desk.bettingSeconds).clamp(0.0, 1.0);
+  return countdownProgress(
+    remainingSeconds: desk.remainingSeconds,
+    bettingDuration: desk.bettingSeconds,
+  );
 }
 
 class _BettingProgressBar extends StatelessWidget {
-  const _BettingProgressBar({required this.progress, required this.height});
+  const _BettingProgressBar({
+    required this.progress,
+    required this.betting,
+    required this.height,
+  });
 
   final double progress;
+  final bool betting;
   final double height;
 
   @override
@@ -635,11 +666,19 @@ class _BettingProgressBar extends StatelessWidget {
         key: const Key('betting-progress'),
         height: height,
         child: ColoredBox(
-          color: const Color(0xFF14365F),
-          child: FractionallySizedBox(
+          color: const Color(0xFF12352C),
+          child: AnimatedFractionallySizedBox(
+            key: ValueKey(betting),
             alignment: Alignment.centerLeft,
             widthFactor: progress.clamp(0.0, 1.0),
-            child: const ColoredBox(color: Color(0xFF2F9BFF)),
+            duration: const Duration(milliseconds: 950),
+            curve: Curves.linear,
+            child: ColoredBox(
+              key: const Key('betting-progress-fill'),
+              color: betting
+                  ? const Color(0xFF00E6A7)
+                  : const Color(0xFF12352C),
+            ),
           ),
         ),
       ),
@@ -669,7 +708,7 @@ class _TrialWatermark extends StatelessWidget {
         '试玩中',
         style: TextStyle(
           color: _trialStampColor,
-          fontSize: cellWidth * 1.22,
+          fontSize: (cellWidth * 1.35).clamp(18.0, 30.0),
           fontWeight: FontWeight.w500,
           height: 1,
         ),
@@ -677,10 +716,3 @@ class _TrialWatermark extends StatelessWidget {
     );
   }
 }
-
-Color _roadColor(RoadmapMarkerColor color) => switch (color) {
-  RoadmapMarkerColor.red => const Color(0xFFD52F38),
-  RoadmapMarkerColor.blue => const Color(0xFF245ED0),
-  RoadmapMarkerColor.green => const Color(0xFF168A3A),
-  RoadmapMarkerColor.black => Colors.black,
-};

@@ -13,6 +13,10 @@ abstract final class AppConstants {
   static const String keyGameVoiceEnabled = 'gameVoiceEnabled';
   static const String keyRememberedAccount = 'remembered_account';
   static const String keyAuthToken = 'auth_token';
+  static const String keyAuthOrigin = 'auth_origin';
+  static const String cookieSessionMarker = 'cookie-session';
+  static const String memberAuthCookieName = 'member_auth_token';
+  static const String memberCsrfCookieName = 'member_csrf_token';
   static const String keyAuthUserId = 'auth_user_id';
   static const String keyCsrfToken = 'csrf_token';
   static const String keyAccount = 'auth_account';

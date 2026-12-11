@@ -61,9 +61,14 @@ abstract final class AppTheme {
 
 /// Gold glow at the top fading into near-black. Background only.
 class GoldenDarkBackground extends StatelessWidget {
-  const GoldenDarkBackground({super.key, required this.child});
+  const GoldenDarkBackground({
+    super.key,
+    required this.child,
+    this.useSafeArea = true,
+  });
 
   final Widget child;
+  final bool useSafeArea;
 
   @override
   Widget build(BuildContext context) {
@@ -101,7 +106,7 @@ class GoldenDarkBackground extends StatelessWidget {
               ),
             ),
           ),
-          SafeArea(child: child),
+          useSafeArea ? SafeArea(child: child) : child,
         ],
       ),
     );

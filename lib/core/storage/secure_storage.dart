@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:cookie_jar/cookie_jar.dart';
 
 import '../constants/app_constants.dart';
 
@@ -9,6 +10,13 @@ final flutterSecureStorageProvider = Provider<FlutterSecureStorage>((ref) {
 
 final secureStorageProvider = Provider<SecureStorage>((ref) {
   return SecureStorage(ref.watch(flutterSecureStorageProvider));
+});
+
+final memberCookieJarProvider = Provider<PersistCookieJar>((ref) {
+  return PersistCookieJar(
+    persistSession: false,
+    storage: _SecureCookieStorage(ref.watch(flutterSecureStorageProvider)),
+  );
 });
 
 /// Token and member session values in secure storage.
@@ -22,6 +30,12 @@ class SecureStorage {
 
   Future<void> setAuthToken(String? token) =>
       _write(AppConstants.keyAuthToken, token);
+
+  Future<String?> getAuthOrigin() =>
+      _storage.read(key: AppConstants.keyAuthOrigin);
+
+  Future<void> setAuthOrigin(String? origin) =>
+      _write(AppConstants.keyAuthOrigin, origin);
 
   Future<String?> getUserId() => _storage.read(key: AppConstants.keyAuthUserId);
 
@@ -70,6 +84,7 @@ class SecureStorage {
   Future<void> clearSession() async {
     await Future.wait([
       _storage.delete(key: AppConstants.keyAuthToken),
+      _storage.delete(key: AppConstants.keyAuthOrigin),
       _storage.delete(key: AppConstants.keyAuthUserId),
       _storage.delete(key: AppConstants.keyCsrfToken),
       _storage.delete(key: AppConstants.keyAccount),
@@ -91,5 +106,31 @@ class SecureStorage {
     } else {
       await _storage.write(key: key, value: value);
     }
+  }
+}
+
+class _SecureCookieStorage extends Storage {
+  const _SecureCookieStorage(this._storage);
+
+  static const _prefix = 'member_cookie_jar_';
+
+  final FlutterSecureStorage _storage;
+
+  @override
+  Future<void> init(bool persistSession, bool ignoreExpires) async {}
+
+  @override
+  Future<String?> read(String key) => _storage.read(key: '$_prefix$key');
+
+  @override
+  Future<void> write(String key, String value) =>
+      _storage.write(key: '$_prefix$key', value: value);
+
+  @override
+  Future<void> delete(String key) => _storage.delete(key: '$_prefix$key');
+
+  @override
+  Future<void> deleteAll(List<String> keys) async {
+    await Future.wait(keys.map(delete));
   }
 }

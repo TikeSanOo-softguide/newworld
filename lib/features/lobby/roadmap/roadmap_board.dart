@@ -21,6 +21,8 @@ class RoadmapBoard extends StatelessWidget {
     this.lineColor = listRoadLineColor,
     this.spacing = RoadmapBoardSpacing.detail,
     this.trailingOverlay,
+    this.guessPulse = 0,
+    this.gridLineWidth = 0.8,
   });
 
   final RoadmapGrid markerRoad;
@@ -33,6 +35,8 @@ class RoadmapBoard extends StatelessWidget {
   final Color lineColor;
   final RoadmapBoardSpacing spacing;
   final Widget? trailingOverlay;
+  final double guessPulse;
+  final double gridLineWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -59,6 +63,7 @@ class RoadmapBoard extends StatelessWidget {
                     rows: beadPlateRows,
                     columns: beadPlateColumns,
                     cellWidth: beadCellWidth,
+                    heightOverWidth: spacing.beadCellHeightOverWidth,
                   ),
                 ),
               ),
@@ -187,8 +192,9 @@ class RoadmapBoard extends StatelessWidget {
       heightOverWidth: heightOverWidth,
       boardColor: boardColor,
       gridLineColor: lineColor,
-      gridLineWidth: 1,
+      gridLineWidth: gridLineWidth,
       referenceMarkers: true,
+      guessPulse: guessPulse,
     );
   }
 }

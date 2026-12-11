@@ -4,11 +4,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../../core/config/app_config.dart';
+import '../../core/constants/app_constants.dart';
 import '../../core/network/api_client.dart';
 import '../../core/network/app_endpoints.dart';
+import '../../core/diagnostics/login_diagnostics.dart';
 import '../../core/storage/local_storage.dart';
 import '../../core/storage/secure_storage.dart';
 import '../lobby/realtime/lobby_socket_service.dart';
+import 'password_validation.dart';
+import 'no_bet_auto_logout_watcher.dart';
 
 final authServiceProvider = Provider<AuthService>((ref) {
   return AuthService(
@@ -16,6 +21,7 @@ final authServiceProvider = Provider<AuthService>((ref) {
     secureStorage: ref.watch(secureStorageProvider),
     localStorage: ref.watch(localStorageProvider),
     lobbySocketService: ref.watch(lobbySocketServiceProvider),
+    noBetAutoLogoutWatcher: ref.read(noBetAutoLogoutWatcherProvider.notifier),
   );
 });
 
@@ -40,10 +46,11 @@ class AuthResult {
 }
 
 class AuthException implements Exception {
-  AuthException(this.message, {this.lockedUntil});
+  AuthException(this.message, {this.lockedUntil, this.sessionExpired = false});
 
   final String message;
   final int? lockedUntil;
+  final bool sessionExpired;
 
   @override
   String toString() => message;
@@ -55,6 +62,7 @@ class AuthService {
     required SecureStorage secureStorage,
     required LocalStorage localStorage,
     required LobbySocketService lobbySocketService,
+    required this.noBetAutoLogoutWatcher,
   }) : _api = apiClient,
        _secure = secureStorage,
        _local = localStorage,
@@ -64,6 +72,8 @@ class AuthService {
   final SecureStorage _secure;
   final LocalStorage _local;
   final LobbySocketService _lobbySocket;
+  final NoBetAutoLogoutWatcher noBetAutoLogoutWatcher;
+  Future<void>? _logoutInFlight;
 
   Future<AuthResult> login({
     required String account,
@@ -71,12 +81,27 @@ class AuthService {
     required bool rememberAccount,
     bool trial = false,
   }) async {
+    final stopwatch = Stopwatch()..start();
+    LoginDiagnostics.event('auth_service_login_started');
+
     final trimmed = account.trim();
-    if (trimmed.isEmpty || password.isEmpty) {
+    if (!trial && (trimmed.isEmpty || password.isEmpty)) {
       throw AuthException('账号或密码不可为空');
     }
 
+    noBetAutoLogoutWatcher.stopSession();
+    _lobbySocket.disconnect();
+
     try {
+      final isCookieTransport = _api.authTransport == AuthTransport.cookie;
+      final apiUri = Uri.parse(_api.baseUrl);
+      if (!AppConfig.isSafeAuthenticationUri(apiUri)) {
+        throw AuthException('登录需要 HTTPS；HTTP 仅允许用于本地开发 API');
+      }
+      if (isCookieTransport && apiUri.scheme.toLowerCase() != 'https') {
+        throw AuthException('Cookie 登录需要 HTTPS，请将 API 地址配置为启用有效证书的 HTTPS 地址');
+      }
+
       final json = await _api.postJson(
         AppEndpoints.login,
         body: {
@@ -85,14 +110,60 @@ class AuthService {
           'equipment': _equipmentLabel(),
           'browser': 'Newsworld',
         },
+        diagnosticLabel: 'login',
       );
 
-      final token = json['accessToken']?.toString() ?? '';
+      final responseToken = json['accessToken']?.toString() ?? '';
+      final hasCookieSession = responseToken.isEmpty && isCookieTransport
+          ? await _api.hasMemberAuthCookie(requireLatestResponse: true)
+          : false;
+      LoginDiagnostics.event(
+        'login_cookie_capture_inspected',
+        fields: {
+          'setCookieHeaderPresent': _api.lastResponseHadSetCookieHeader,
+          'memberAuthCookieReceived': _api.lastResponseHadMemberAuthCookie,
+          'memberAuthCookieSecure': _api.lastMemberAuthCookieIsSecure,
+          'memberAuthCookieUsable': hasCookieSession,
+        },
+      );
+      final token = responseToken.isNotEmpty
+          ? responseToken
+          : hasCookieSession
+          ? AppConstants.cookieSessionMarker
+          : '';
+      LoginDiagnostics.event(
+        'authentication_credential_verified',
+        fields: {
+          'accessTokenPresent': responseToken.isNotEmpty,
+          'authCookiePresent': hasCookieSession,
+        },
+      );
       if (token.isEmpty) {
-        throw AuthException('服务器未返回访问令牌');
+        if (_api.lastMemberAuthCookieIsSecure &&
+            apiUri.scheme.toLowerCase() != 'https') {
+          throw AuthException(
+            '服务器返回了 Secure 登录 Cookie，但当前 API 使用 HTTP。'
+            '请将 API 地址配置为启用有效 HTTPS 证书的地址后重试',
+          );
+        }
+        if (isCookieTransport) {
+          throw AuthException('服务器未建立 Cookie 登录会话，请检查 HTTPS 和 Cookie 配置');
+        }
+        if (_api.lastResponseHadMemberAuthCookie) {
+          throw AuthException(
+            '服务器使用 Cookie 登录，但当前配置为 Bearer。'
+            '请启用 HTTPS 并将 AUTH_TRANSPORT 配置为 cookie',
+          );
+        }
+        throw AuthException('服务器未返回访问令牌，请检查 API 的 Bearer 登录配置');
       }
 
-      final csrf = json['csrfToken']?.toString() ?? '';
+      final responseCsrf = json['csrfToken']?.toString() ?? '';
+      final csrf = responseCsrf.isNotEmpty
+          ? responseCsrf
+          : isCookieTransport
+          ? await _api.memberCsrfCookieValue() ?? ''
+          : '';
       final userId = json['id']?.toString() ?? '';
       final resolvedAccount = json['account']?.toString() ?? trimmed;
       final name = json['name']?.toString();
@@ -102,18 +173,52 @@ class AuthService {
           json['trial_user_flg'] == true ||
           json['trial_user_flg'] == 1;
 
-      await _secure.setAuthToken(token);
-      await _secure.setUserId(userId);
-      await _secure.setCsrfToken(csrf);
-      await _secure.setAccount(resolvedAccount);
-      await _secure.setDisplayName(name);
-      await _secure.setOldUserFlag(oldUser);
-      await _secure.setTrialUser(trialUser);
+      final storageStopwatch = Stopwatch()..start();
+      LoginDiagnostics.event('secure_storage_started');
+      await _writeSecureValue(
+        'setAuthToken',
+        () => _secure.setAuthToken(token),
+      );
+      await _writeSecureValue(
+        'setAuthOrigin',
+        () => _secure.setAuthOrigin(_apiOrigin()),
+      );
+      await _writeSecureValue('setUserId', () => _secure.setUserId(userId));
+      await _writeSecureValue('setCsrfToken', () => _secure.setCsrfToken(csrf));
+      await _writeSecureValue(
+        'setAccount',
+        () => _secure.setAccount(resolvedAccount),
+      );
+      await _writeSecureValue(
+        'setDisplayName',
+        () => _secure.setDisplayName(name),
+      );
+      await _writeSecureValue(
+        'setOldUserFlag',
+        () => _secure.setOldUserFlag(oldUser),
+      );
+      await _writeSecureValue(
+        'setTrialUser',
+        () => _secure.setTrialUser(trialUser),
+      );
+      LoginDiagnostics.event(
+        'secure_storage_completed',
+        fields: {'success': true},
+        elapsed: storageStopwatch.elapsed,
+      );
       if (!trial) {
         await _local.setRememberMe(rememberAccount);
         await _local.setRememberedAccount(rememberAccount ? trimmed : null);
       }
+      noBetAutoLogoutWatcher.startSession(
+        token: token,
+        memberUserId: int.tryParse(userId),
+      );
 
+      LoginDiagnostics.event(
+        'auth_service_login_completed',
+        elapsed: stopwatch.elapsed,
+      );
       return AuthResult(
         token: token,
         csrfToken: csrf,
@@ -142,6 +247,57 @@ class AuthService {
       throw AuthException('请求超时，请稍后重试');
     } on FormatException {
       throw AuthException('服务器响应格式错误');
+    }
+  }
+
+  Future<void> _writeSecureValue(
+    String operation,
+    Future<void> Function() write,
+  ) async {
+    LoginDiagnostics.event(
+      'secure_storage_operation_started',
+      fields: {'operation': operation},
+    );
+    try {
+      await write();
+      LoginDiagnostics.event(
+        'secure_storage_operation_completed',
+        fields: {'operation': operation, 'success': true},
+      );
+    } catch (error, stackTrace) {
+      LoginDiagnostics.exception(
+        'secure_storage_operation_failed',
+        error,
+        stackTrace,
+        fields: {'operation': operation},
+      );
+      rethrow;
+    }
+  }
+
+  Future<T> _readSecureValue<T>(
+    String operation,
+    Future<T> Function() read,
+  ) async {
+    LoginDiagnostics.event(
+      'secure_storage_operation_started',
+      fields: {'operation': operation},
+    );
+    try {
+      final value = await read();
+      LoginDiagnostics.event(
+        'secure_storage_operation_completed',
+        fields: {'operation': operation, 'success': true},
+      );
+      return value;
+    } catch (error, stackTrace) {
+      LoginDiagnostics.exception(
+        'secure_storage_operation_failed',
+        error,
+        stackTrace,
+        fields: {'operation': operation},
+      );
+      rethrow;
     }
   }
 
@@ -180,9 +336,65 @@ class AuthService {
     await logout();
   }
 
-  Future<void> fetchCurrentUser() async {
+  Future<void> changeMemberPassword({
+    required String oldPassword,
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    final oldPasswordError = validateSettingsOldPassword(oldPassword);
+    if (oldPasswordError != null) throw AuthException(oldPasswordError);
+
+    final newPasswordError = validateSettingsNewPassword(newPassword);
+    if (newPasswordError != null) throw AuthException(newPasswordError);
+
+    final differsError = validateSettingsPasswordsDiffer(
+      oldPassword,
+      newPassword,
+    );
+    if (differsError != null) throw AuthException(differsError);
+
+    final confirmationError = validateSettingsPasswordConfirmation(
+      confirmPassword,
+      newPassword,
+    );
+    if (confirmationError != null) throw AuthException(confirmationError);
+
     final token = await _secure.getAuthToken();
-    final userId = await _secure.getUserId();
+    if (token == null || token.isEmpty) {
+      throw AuthException('登录状态已失效，请重新登录', sessionExpired: true);
+    }
+    final csrf = await _secure.getCsrfToken();
+
+    try {
+      await _api.putJson(
+        AppEndpoints.changePassword,
+        token: token,
+        csrfToken: csrf,
+        body: {
+          'old_password': oldPassword.trim(),
+          'new_password': newPassword,
+          'confirm_password': confirmPassword,
+        },
+      );
+    } on ApiException catch (error) {
+      final sessionExpired =
+          error.code == 'TOKEN_INVALID' || error.code == 'SESSION_SUPERSEDED';
+      throw AuthException(
+        error.message.isEmpty ? '修改失败，请稍后重试' : error.message,
+        sessionExpired: sessionExpired,
+      );
+    } on http.ClientException {
+      throw AuthException('无法连接服务器，请确认 API 服务已启动');
+    } on TimeoutException {
+      throw AuthException('请求超时，请稍后重试');
+    } on FormatException {
+      throw AuthException('服务器响应格式错误');
+    }
+  }
+
+  Future<void> fetchCurrentUser() async {
+    final token = await _readSecureValue('getAuthToken', _secure.getAuthToken);
+    final userId = await _readSecureValue('getUserId', _secure.getUserId);
     if (token == null || token.isEmpty || userId == null || userId.isEmpty) {
       throw AuthException('服务器未返回访问令牌');
     }
@@ -191,6 +403,7 @@ class AuthService {
       final json = await _api.getJson(
         AppEndpoints.userById(userId),
         token: token,
+        diagnosticLabel: 'fetchCurrentUser',
       );
       final data = json['data'];
       final user = data is Map ? data['user'] : null;
@@ -216,11 +429,54 @@ class AuthService {
     }
   }
 
-  Future<void> logout() async {
+  Future<bool> restoreSession() async {
+    final token = await _readSecureValue('getAuthToken', _secure.getAuthToken);
+    final origin = await _readSecureValue(
+      'getAuthOrigin',
+      _secure.getAuthOrigin,
+    );
+    final hasSession =
+        token != null &&
+        token.isNotEmpty &&
+        origin == _apiOrigin() &&
+        AppConfig.isSafeAuthenticationUri(Uri.parse(_api.baseUrl));
+    final hasCredentials =
+        hasSession &&
+        (token != AppConstants.cookieSessionMarker ||
+            await _api.hasMemberAuthCookie());
+    if (hasCredentials) return true;
+
+    await _api.clearCookies();
+    await _secure.clearSession();
+    return false;
+  }
+
+  Future<void> logout() {
+    final inFlight = _logoutInFlight;
+    if (inFlight != null) return inFlight;
+    final operation = _performLogout();
+    _logoutInFlight = operation;
+    return operation.whenComplete(() {
+      if (identical(_logoutInFlight, operation)) _logoutInFlight = null;
+    });
+  }
+
+  Future<void> _performLogout() async {
+    noBetAutoLogoutWatcher.stopSession();
     _lobbySocket.disconnect();
-    final token = await _secure.getAuthToken();
-    final userId = await _secure.getUserId();
-    if (userId != null && userId.isNotEmpty) {
+    String? token;
+    String? userId;
+    Object? storageReadError;
+    StackTrace? storageReadStackTrace;
+    try {
+      token = await _secure.getAuthToken();
+      userId = await _secure.getUserId();
+    } catch (error, stackTrace) {
+      storageReadError = error;
+      storageReadStackTrace = stackTrace;
+    }
+
+    if (storageReadError == null && userId != null && userId.isNotEmpty) {
       final parsedId = int.tryParse(userId);
       try {
         await _api.postJson(
@@ -228,11 +484,37 @@ class AuthService {
           token: token,
           body: {'userId': parsedId ?? userId},
         );
-      } catch (_) {}
+      } catch (error) {
+        debugPrint('Member logout request failed: ${error.runtimeType}');
+      }
     }
+
+    Object? cleanupError;
+    StackTrace? cleanupStackTrace;
     try {
       await _secure.clearSession();
-    } catch (_) {}
+    } catch (error, stackTrace) {
+      cleanupError = error;
+      cleanupStackTrace = stackTrace;
+      debugPrint('Local session cleanup failed: ${error.runtimeType}');
+    }
+    try {
+      await _api.clearCookies();
+    } catch (error, stackTrace) {
+      cleanupError ??= error;
+      cleanupStackTrace ??= stackTrace;
+      debugPrint('Local cookie cleanup failed: ${error.runtimeType}');
+    }
+    if (cleanupError != null && cleanupStackTrace != null) {
+      Error.throwWithStackTrace(cleanupError, cleanupStackTrace);
+    }
+    if (storageReadError != null && storageReadStackTrace != null) {
+      debugPrint(
+        'Could not read the session before logout: '
+        '${storageReadError.runtimeType}',
+      );
+      Error.throwWithStackTrace(storageReadError, storageReadStackTrace);
+    }
   }
 
   bool _isOldUser(Object? value) {
@@ -249,4 +531,6 @@ class AuthService {
       _ => 'Flutter',
     };
   }
+
+  String _apiOrigin() => Uri.parse(_api.baseUrl).origin;
 }

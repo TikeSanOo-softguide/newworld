@@ -7,6 +7,9 @@ import 'package:flutter/painting.dart';
 /// rest of the phase. `试玩中` is not part of this and is never replaced.
 const detailStatusPhraseHold = Duration(seconds: 2);
 
+/// Shared charcoal background used by the video camera controls.
+const detailStatusNoticeBackgroundColor = Color(0xCC333333);
+
 /// Red used for every phrase except `开始押注`.
 const detailStatusPhraseColor = Color(0xFFE02020);
 

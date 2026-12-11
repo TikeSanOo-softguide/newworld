@@ -6,8 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
-
 import '../../core/constants/app_constants.dart';
+import '../../core/config/app_config.dart';
+import '../../core/diagnostics/login_diagnostics.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/local_storage.dart';
 import '../../core/theme/app_theme.dart';
@@ -75,8 +76,21 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   }
 
   Future<void> _submit({bool trial = false}) async {
+    final stopwatch = Stopwatch()..start();
+    LoginDiagnostics.event('login_button_pressed', fields: {'trial': trial});
+    LoginDiagnostics.event(
+      'build_configuration',
+      fields: {
+        'apiBaseUrl': LoginDiagnostics.safeUrl(AppConfig.apiBaseUrl),
+        'buildMode': LoginDiagnostics.buildMode,
+        'diagnosticLoggingEnabled': LoginDiagnostics.enabled,
+      },
+    );
     FocusScope.of(context).unfocus();
-    if (_submitting) return;
+    if (_submitting) {
+      LoginDiagnostics.event('login_ignored', fields: {'reason': 'submitting'});
+      return;
+    }
 
     final account = trial ? AppConstants.trialAccount : _accountController.text;
     final password = trial
@@ -84,19 +98,34 @@ class _LoginPageState extends ConsumerState<LoginPage> {
         : _passwordController.text;
 
     if (!trial && (account.trim().isEmpty || password.isEmpty)) {
+      LoginDiagnostics.event(
+        'login_validation_completed',
+        fields: {'valid': false, 'reason': 'required_fields_missing'},
+      );
       await _notice('账号或密码不可为空', kind: GoldDialogKind.error);
       return;
     }
     if (_locked) {
+      LoginDiagnostics.event(
+        'login_validation_completed',
+        fields: {'valid': false, 'reason': 'account_locked'},
+      );
       final seconds =
           ((_lockedUntil! - DateTime.now().millisecondsSinceEpoch) / 1000)
               .ceil();
       await _notice('此账号已被锁定 ${seconds}s', kind: GoldDialogKind.error);
       return;
     }
+    LoginDiagnostics.event(
+      'login_validation_completed',
+      fields: {'valid': true},
+      elapsed: stopwatch.elapsed,
+    );
     setState(() => _submitting = true);
     String? failure;
+    var loginCompleted = false;
     try {
+      LoginDiagnostics.event('auth_service_call_started');
       final result = await ref
           .read(authServiceProvider)
           .login(
@@ -107,17 +136,48 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           );
       if (!mounted) return;
       if (!result.oldUserFlg) {
+        LoginDiagnostics.event(
+          'navigation_started',
+          fields: {'target': 'changePassword'},
+        );
         context.go(AppRoutes.changePassword);
+        loginCompleted = true;
+        LoginDiagnostics.event('login_completed', elapsed: stopwatch.elapsed);
         return;
       }
+      LoginDiagnostics.event('fetch_current_user_started');
       await ref.read(authServiceProvider).fetchCurrentUser();
+      LoginDiagnostics.event('fetch_current_user_completed');
       if (!mounted) return;
+      LoginDiagnostics.event(
+        'navigation_started',
+        fields: {'target': 'agreement'},
+      );
       context.go(AppRoutes.agreement);
+      loginCompleted = true;
+      LoginDiagnostics.event('login_completed', elapsed: stopwatch.elapsed);
     } on AuthException catch (error) {
       if (error.lockedUntil != null) _applyLock(error.lockedUntil!);
       failure = error.message;
+      LoginDiagnostics.event(
+        'login_auth_exception',
+        fields: {'exceptionType': error.runtimeType.toString()},
+      );
+    } catch (error, stackTrace) {
+      LoginDiagnostics.exception(
+        'login_unexpected_exception',
+        error,
+        stackTrace,
+        elapsed: stopwatch.elapsed,
+      );
+      failure = '登录暂时无法完成，请稍后重试';
     } finally {
       if (mounted) setState(() => _submitting = false);
+      LoginDiagnostics.event(
+        'login_flow_finished',
+        fields: {'success': loginCompleted},
+        elapsed: stopwatch.elapsed,
+      );
     }
     if (!mounted || failure == null) return;
     await _notice(failure, kind: GoldDialogKind.error);

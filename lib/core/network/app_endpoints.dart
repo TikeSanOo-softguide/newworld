@@ -15,6 +15,8 @@ abstract final class AppEndpoints {
   /// Live server route. The spelling is part of the API contract.
   static const String cancelBetResults = '/user/cancle_bet_results';
   static const String memberLedger = '/user/member_ledger';
+  static const String memberProfile = '/user/profile';
+  static const String memberCommissionSettle = '/user/commission/settle';
 
   static const String publicGames = '/public/user/games';
   static const String publicDesks = '/public/user/desks';

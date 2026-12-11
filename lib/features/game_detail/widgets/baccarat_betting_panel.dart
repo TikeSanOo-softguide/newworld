@@ -41,6 +41,8 @@ class BaccaratBettingPanel extends StatelessWidget {
     this.cards,
     this.cardRevealAfter = cardRevealDelay,
     this.boardBanner,
+    this.settlementMotion = const {},
+    this.settlementFinished = const {},
   });
 
   final List<BaccaratResultOption> options;
@@ -77,6 +79,8 @@ class BaccaratBettingPanel extends StatelessWidget {
 
   /// Cross-desk result line drawn across the top of the blue board.
   final Widget? boardBanner;
+  final Map<String, bool> settlementMotion;
+  final Set<String> settlementFinished;
 
   @override
   Widget build(BuildContext context) {
@@ -142,325 +146,10 @@ class BaccaratBettingPanel extends StatelessWidget {
                     children: [
                       longhu
                           ? _longhuBoard(optionsByKey, compact, flights)
-                          : Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  flex: 29,
-                                  child: _BetZone(
-                                    compact: compact,
-                                    option: optionsByKey['player'],
-                                    label: '闲',
-                                    color: const Color(0xFF3B91C7),
-                                    confirmed:
-                                        confirmedBets['player']?.amount ?? 0,
-                                    pending:
-                                        pendingBets[optionsByKey['player']
-                                            ?.id] ??
-                                        0,
-                                    poolAmount: _poolAmount(
-                                      optionsByKey['player'],
-                                      poolTotals,
-                                    ),
-                                    enabled: bettingOpen,
-                                    submitting:
-                                        submittingResultId ==
-                                        optionsByKey['player']?.id,
-                                    chipTargetKey: flights.targetKeyFor(
-                                      optionsByKey['player']?.id,
-                                    ),
-                                    hideChip: flights.isTargetInFlight(
-                                      flights.targetKeyFor(
-                                        optionsByKey['player']?.id,
-                                      ),
-                                    ),
-                                    onTap: () {
-                                      final option = optionsByKey['player'];
-                                      _placeBetWithFlight(
-                                        option,
-                                        flights.targetKeyFor(option?.id),
-                                        flights,
-                                      );
-                                    },
-                                    onConfirm: () {
-                                      final option = optionsByKey['player'];
-                                      if (option != null) onConfirmZone(option);
-                                    },
-                                    onCancelStage: () {
-                                      final option = optionsByKey['player'];
-                                      if (option != null) {
-                                        flights.cancelTarget(
-                                          flights.targetKeyFor(option.id),
-                                        );
-                                        onCancelZone(option);
-                                      }
-                                    },
-                                  ),
-                                ),
-                                const _ZoneDivider(),
-                                Expanded(
-                                  flex: 42,
-                                  child: Column(
-                                    children: [
-                                      Expanded(
-                                        flex: 1,
-                                        child: Row(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          children: [
-                                            Expanded(
-                                              child: _BetZone(
-                                                compact: compact,
-                                                option:
-                                                    optionsByKey['playerPair'],
-                                                label: '闲对',
-                                                color: const Color(0xFF3B91C7),
-                                                confirmed:
-                                                    confirmedBets['playerPair']
-                                                        ?.amount ??
-                                                    0,
-                                                pending:
-                                                    pendingBets[optionsByKey['playerPair']
-                                                        ?.id] ??
-                                                    0,
-                                                poolAmount: _poolAmount(
-                                                  optionsByKey['playerPair'],
-                                                  poolTotals,
-                                                ),
-                                                enabled: bettingOpen,
-                                                submitting:
-                                                    submittingResultId ==
-                                                    optionsByKey['playerPair']
-                                                        ?.id,
-                                                chipTargetKey: flights
-                                                    .targetKeyFor(
-                                                      optionsByKey['playerPair']
-                                                          ?.id,
-                                                    ),
-                                                hideChip: flights
-                                                    .isTargetInFlight(
-                                                      flights.targetKeyFor(
-                                                        optionsByKey['playerPair']
-                                                            ?.id,
-                                                      ),
-                                                    ),
-                                                onTap: () {
-                                                  final option =
-                                                      optionsByKey['playerPair'];
-                                                  _placeBetWithFlight(
-                                                    option,
-                                                    flights.targetKeyFor(
-                                                      option?.id,
-                                                    ),
-                                                    flights,
-                                                  );
-                                                },
-                                                onConfirm: () {
-                                                  final option =
-                                                      optionsByKey['playerPair'];
-                                                  if (option != null) {
-                                                    onConfirmZone(option);
-                                                  }
-                                                },
-                                                onCancelStage: () {
-                                                  final option =
-                                                      optionsByKey['playerPair'];
-                                                  if (option != null) {
-                                                    flights.cancelTarget(
-                                                      flights.targetKeyFor(
-                                                        option.id,
-                                                      ),
-                                                    );
-                                                    onCancelZone(option);
-                                                  }
-                                                },
-                                              ),
-                                            ),
-                                            const _ZoneDivider(),
-                                            Expanded(
-                                              child: _BetZone(
-                                                compact: compact,
-                                                option:
-                                                    optionsByKey['bankerPair'],
-                                                label: '庄对',
-                                                color: const Color(0xFFF2172D),
-                                                confirmed:
-                                                    confirmedBets['bankerPair']
-                                                        ?.amount ??
-                                                    0,
-                                                pending:
-                                                    pendingBets[optionsByKey['bankerPair']
-                                                        ?.id] ??
-                                                    0,
-                                                poolAmount: _poolAmount(
-                                                  optionsByKey['bankerPair'],
-                                                  poolTotals,
-                                                ),
-                                                enabled: bettingOpen,
-                                                submitting:
-                                                    submittingResultId ==
-                                                    optionsByKey['bankerPair']
-                                                        ?.id,
-                                                chipTargetKey: flights
-                                                    .targetKeyFor(
-                                                      optionsByKey['bankerPair']
-                                                          ?.id,
-                                                    ),
-                                                hideChip: flights
-                                                    .isTargetInFlight(
-                                                      flights.targetKeyFor(
-                                                        optionsByKey['bankerPair']
-                                                            ?.id,
-                                                      ),
-                                                    ),
-                                                onTap: () {
-                                                  final option =
-                                                      optionsByKey['bankerPair'];
-                                                  _placeBetWithFlight(
-                                                    option,
-                                                    flights.targetKeyFor(
-                                                      option?.id,
-                                                    ),
-                                                    flights,
-                                                  );
-                                                },
-                                                onConfirm: () {
-                                                  final option =
-                                                      optionsByKey['bankerPair'];
-                                                  if (option != null) {
-                                                    onConfirmZone(option);
-                                                  }
-                                                },
-                                                onCancelStage: () {
-                                                  final option =
-                                                      optionsByKey['bankerPair'];
-                                                  if (option != null) {
-                                                    flights.cancelTarget(
-                                                      flights.targetKeyFor(
-                                                        option.id,
-                                                      ),
-                                                    );
-                                                    onCancelZone(option);
-                                                  }
-                                                },
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      const _ZoneDivider(vertical: false),
-                                      Expanded(
-                                        flex: 1,
-                                        child: _BetZone(
-                                          compact: compact,
-                                          option: optionsByKey['tie'],
-                                          label: '和',
-                                          color: const Color(0xFF32B760),
-                                          oddsBeside: true,
-                                          confirmed:
-                                              confirmedBets['tie']?.amount ?? 0,
-                                          pending:
-                                              pendingBets[optionsByKey['tie']
-                                                  ?.id] ??
-                                              0,
-                                          poolAmount: _poolAmount(
-                                            optionsByKey['tie'],
-                                            poolTotals,
-                                          ),
-                                          enabled: bettingOpen,
-                                          submitting:
-                                              submittingResultId ==
-                                              optionsByKey['tie']?.id,
-                                          chipTargetKey: flights.targetKeyFor(
-                                            optionsByKey['tie']?.id,
-                                          ),
-                                          hideChip: flights.isTargetInFlight(
-                                            flights.targetKeyFor(
-                                              optionsByKey['tie']?.id,
-                                            ),
-                                          ),
-                                          onTap: () {
-                                            final option = optionsByKey['tie'];
-                                            _placeBetWithFlight(
-                                              option,
-                                              flights.targetKeyFor(option?.id),
-                                              flights,
-                                            );
-                                          },
-                                          onConfirm: () {
-                                            final option = optionsByKey['tie'];
-                                            if (option != null) {
-                                              onConfirmZone(option);
-                                            }
-                                          },
-                                          onCancelStage: () {
-                                            final option = optionsByKey['tie'];
-                                            if (option != null) {
-                                              flights.cancelTarget(
-                                                flights.targetKeyFor(option.id),
-                                              );
-                                              onCancelZone(option);
-                                            }
-                                          },
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const _ZoneDivider(),
-                                Expanded(
-                                  flex: 29,
-                                  child: _BetZone(
-                                    compact: compact,
-                                    option: optionsByKey['banker'],
-                                    label: '庄',
-                                    color: const Color(0xFFF2172D),
-                                    confirmed:
-                                        confirmedBets['banker']?.amount ?? 0,
-                                    pending:
-                                        pendingBets[optionsByKey['banker']
-                                            ?.id] ??
-                                        0,
-                                    poolAmount: _poolAmount(
-                                      optionsByKey['banker'],
-                                      poolTotals,
-                                    ),
-                                    enabled: bettingOpen,
-                                    submitting:
-                                        submittingResultId ==
-                                        optionsByKey['banker']?.id,
-                                    chipTargetKey: flights.targetKeyFor(
-                                      optionsByKey['banker']?.id,
-                                    ),
-                                    hideChip: flights.isTargetInFlight(
-                                      flights.targetKeyFor(
-                                        optionsByKey['banker']?.id,
-                                      ),
-                                    ),
-                                    onTap: () {
-                                      final option = optionsByKey['banker'];
-                                      _placeBetWithFlight(
-                                        option,
-                                        flights.targetKeyFor(option?.id),
-                                        flights,
-                                      );
-                                    },
-                                    onConfirm: () {
-                                      final option = optionsByKey['banker'];
-                                      if (option != null) onConfirmZone(option);
-                                    },
-                                    onCancelStage: () {
-                                      final option = optionsByKey['banker'];
-                                      if (option != null) {
-                                        flights.cancelTarget(
-                                          flights.targetKeyFor(option.id),
-                                        );
-                                        onCancelZone(option);
-                                      }
-                                    },
-                                  ),
-                                ),
-                              ],
+                          : _referenceBaccaratBoard(
+                              optionsByKey,
+                              compact,
+                              flights,
                             ),
                       Positioned(
                         left: 0,
@@ -709,6 +398,8 @@ class BaccaratBettingPanel extends StatelessWidget {
         poolAmount: _poolAmount(option, poolTotals),
         enabled: bettingOpen,
         submitting: submittingResultId == option?.id,
+        settlementMotion: settlementMotion,
+        settlementFinished: settlementFinished,
         chipTargetKey: flights.targetKeyFor(option?.id),
         hideChip: flights.isTargetInFlight(flights.targetKeyFor(option?.id)),
         onTap: () {
@@ -738,6 +429,235 @@ class BaccaratBettingPanel extends StatelessWidget {
         Expanded(child: zone('tie', '和', const Color(0xFF32B760))),
         const _ZoneDivider(),
         Expanded(child: zone('tiger', '虎', const Color(0xFF3B91C7))),
+      ],
+    );
+  }
+
+  Widget _referenceBaccaratBoard(
+    Map<String, BaccaratResultOption> optionsByKey,
+    bool compact,
+    _BetChipFlightLayerState flights,
+  ) {
+    Widget zone({
+      required String key,
+      required String label,
+      required Color color,
+      List<String>? oddsLabels,
+      bool oddsBeside = false,
+    }) {
+      final option = optionsByKey[key];
+      return _BetZone(
+        compact: compact,
+        option: option,
+        label: label,
+        color: color,
+        oddsLabels: oddsLabels,
+        oddsBeside: oddsBeside,
+        confirmed: confirmedBets[key]?.amount ?? 0,
+        pending: pendingBets[option?.id] ?? 0,
+        poolAmount: _poolAmount(option, poolTotals),
+        enabled: bettingOpen,
+        submitting: submittingResultId == option?.id,
+        settlementMotion: settlementMotion,
+        settlementFinished: settlementFinished,
+        chipTargetKey: flights.targetKeyFor(option?.id),
+        hideChip: flights.isTargetInFlight(flights.targetKeyFor(option?.id)),
+        onTap: () {
+          _placeBetWithFlight(
+            option,
+            flights.targetKeyFor(option?.id),
+            flights,
+          );
+        },
+        onConfirm: () {
+          if (option != null) onConfirmZone(option);
+        },
+        onCancelStage: () {
+          if (option != null) {
+            flights.cancelTarget(flights.targetKeyFor(option.id));
+            onCancelZone(option);
+          }
+        },
+      );
+    }
+
+    final lucky7 = _optionForKeys(optionsByKey, const [
+      'lucky7',
+      'lucky7Two',
+      'lucky7Three',
+    ]);
+    final lucky7Two = _optionForKeys(optionsByKey, const [
+      'lucky7',
+      'lucky7Two',
+    ]);
+    final lucky7Three = optionsByKey['lucky7Three'];
+    final lucky6 = _optionForKeys(optionsByKey, const [
+      'lucky6',
+      'lucky6Two',
+      'lucky6Three',
+    ]);
+    final lucky6Two = _optionForKeys(optionsByKey, const [
+      'lucky6',
+      'lucky6Two',
+    ]);
+    final lucky6Three = optionsByKey['lucky6Three'];
+
+    Widget luckyZone({
+      required BaccaratResultOption? option,
+      required String label,
+      required Color color,
+      required BaccaratResultOption? firstOdd,
+      required BaccaratResultOption? secondOdd,
+    }) {
+      final odds = <String>[
+        if (firstOdd != null) '1:${_formatOdds(firstOdd.ratio)}',
+        if (secondOdd != null) '1:${_formatOdds(secondOdd.ratio)}',
+      ];
+      return _BetZone(
+        compact: compact,
+        option: option,
+        label: label,
+        color: color,
+        oddsLabels: odds,
+        confirmed: confirmedBets[option?.key]?.amount ?? 0,
+        pending: pendingBets[option?.id] ?? 0,
+        poolAmount: _poolAmount(option, poolTotals),
+        enabled: bettingOpen,
+        submitting: submittingResultId == option?.id,
+        settlementMotion: settlementMotion,
+        settlementFinished: settlementFinished,
+        chipTargetKey: flights.targetKeyFor(option?.id),
+        hideChip: flights.isTargetInFlight(flights.targetKeyFor(option?.id)),
+        onTap: () {
+          _placeBetWithFlight(
+            option,
+            flights.targetKeyFor(option?.id),
+            flights,
+          );
+        },
+        onConfirm: () {
+          if (option != null) onConfirmZone(option);
+        },
+        onCancelStage: () {
+          if (option != null) {
+            flights.cancelTarget(flights.targetKeyFor(option.id));
+            onCancelZone(option);
+          }
+        },
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Column(
+            children: [
+              Expanded(
+                child: zone(
+                  key: 'playerPair',
+                  label: '闲对',
+                  color: const Color(0xFF3B91C7),
+                ),
+              ),
+              const _ZoneDivider(vertical: false),
+              Expanded(
+                child: zone(
+                  key: 'player',
+                  label: '闲',
+                  color: const Color(0xFF3B91C7),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const _ZoneDivider(),
+        Expanded(
+          child: Column(
+            children: [
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: luckyZone(
+                        option: lucky7,
+                        label: '幸运7',
+                        color: const Color(0xFF3B91C7),
+                        firstOdd: lucky7Two,
+                        secondOdd: lucky7Three,
+                      ),
+                    ),
+                    const _ZoneDivider(),
+                    Expanded(
+                      child: luckyZone(
+                        option: lucky6,
+                        label: '幸运6',
+                        color: const Color(0xFFF2172D),
+                        firstOdd: lucky6Two,
+                        secondOdd: lucky6Three,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const _ZoneDivider(vertical: false),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: zone(
+                        key: 'big',
+                        label: '大',
+                        color: const Color(0xFF3B91C7),
+                      ),
+                    ),
+                    const _ZoneDivider(),
+                    Expanded(
+                      child: zone(
+                        key: 'small',
+                        label: '小',
+                        color: const Color(0xFFF2172D),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const _ZoneDivider(vertical: false),
+              Expanded(
+                child: zone(
+                  key: 'tie',
+                  label: '和',
+                  color: const Color(0xFF32B760),
+                  oddsBeside: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const _ZoneDivider(),
+        Expanded(
+          child: Column(
+            children: [
+              Expanded(
+                child: zone(
+                  key: 'bankerPair',
+                  label: '庄对',
+                  color: const Color(0xFFF2172D),
+                ),
+              ),
+              const _ZoneDivider(vertical: false),
+              Expanded(
+                child: zone(
+                  key: 'banker',
+                  label: '庄',
+                  color: const Color(0xFFF2172D),
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -838,6 +758,11 @@ class _BetChipFlightLayerState extends State<_BetChipFlightLayer>
       final end = overlayBox.globalToLocal(
         targetBox.localToGlobal(targetBox.size.center(Offset.zero)),
       );
+      final control = Offset(
+        (start.dx + end.dx) / 2,
+        math.min(start.dy, end.dy) -
+            math.max(24.0, (start.dx - end.dx).abs() * 0.12),
+      );
       final controller = AnimationController(
         vsync: this,
         duration: _flightDuration,
@@ -847,7 +772,22 @@ class _BetChipFlightLayerState extends State<_BetChipFlightLayer>
         denomination: denomination,
         targetKey: targetKey,
         controller: controller,
-        position: Tween<Offset>(begin: start, end: end).animate(controller),
+        position: TweenSequence<Offset>([
+          TweenSequenceItem(
+            tween: Tween<Offset>(
+              begin: start,
+              end: control,
+            ).chain(CurveTween(curve: Curves.easeOutCubic)),
+            weight: 55,
+          ),
+          TweenSequenceItem(
+            tween: Tween<Offset>(
+              begin: control,
+              end: end,
+            ).chain(CurveTween(curve: Curves.easeInCubic)),
+            weight: 45,
+          ),
+        ]).animate(controller),
         size: origin.size,
       );
       controller.addStatusListener((status) {
@@ -1155,12 +1095,15 @@ class _BetZone extends StatelessWidget {
     required this.option,
     required this.label,
     required this.color,
+    this.oddsLabels,
     this.oddsBeside = false,
     required this.confirmed,
     required this.pending,
     required this.poolAmount,
     required this.enabled,
     required this.submitting,
+    required this.settlementMotion,
+    required this.settlementFinished,
     required this.onTap,
     required this.chipTargetKey,
     required this.hideChip,
@@ -1172,12 +1115,15 @@ class _BetZone extends StatelessWidget {
   final BaccaratResultOption? option;
   final String label;
   final Color color;
+  final List<String>? oddsLabels;
   final bool oddsBeside;
   final num confirmed;
   final num pending;
   final num? poolAmount;
   final bool enabled;
   final bool submitting;
+  final Map<String, bool> settlementMotion;
+  final Set<String> settlementFinished;
   final VoidCallback onTap;
   final GlobalKey? chipTargetKey;
   final bool hideChip;
@@ -1187,8 +1133,15 @@ class _BetZone extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ink = enabled ? color : color.withValues(alpha: 0.55);
-    final odds = option == null ? null : '1:${_formatOdds(option!.ratio)}';
-    final stake = confirmed + pending;
+    final odds =
+        oddsLabels ??
+        (option == null
+            ? const <String>[]
+            : ['1:${_formatOdds(option!.ratio)}']);
+    final settledAway =
+        option != null && settlementFinished.contains(option!.key);
+    final stake = settledAway ? 0 : confirmed + pending;
+    final motion = option == null ? null : settlementMotion[option!.key];
     final staged = pending > 0;
     final side = !oddsBeside && label.length == 1;
     return LayoutBuilder(
@@ -1246,9 +1199,10 @@ class _BetZone extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 _plainZoneText(label, ink, besideLabelSize),
-                                if (odds != null) ...[
+                                if (odds.isNotEmpty) ...[
                                   SizedBox(width: compact ? 6 : 14),
-                                  _plainZoneText(odds, ink, besideOddsSize),
+                                  for (final odd in odds)
+                                    _plainZoneText(odd, ink, besideOddsSize),
                                 ],
                               ],
                             )
@@ -1256,11 +1210,12 @@ class _BetZone extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 _plainZoneText(label, ink, labelSize),
-                                if (odds != null) ...[
+                                if (odds.isNotEmpty) ...[
                                   SizedBox(
                                     height: side ? (compact ? 3 : 6) : 2,
                                   ),
-                                  _plainZoneText(odds, ink, oddsSize),
+                                  for (final odd in odds)
+                                    _plainZoneText(odd, ink, oddsSize),
                                 ],
                               ],
                             ),
@@ -1308,12 +1263,50 @@ class _BetZone extends StatelessWidget {
                             width: chipSide,
                             height: chipSide,
                             child: stake > 0 && !hideChip
-                                ? Image.asset(
-                                    'assets/images/coins/${_chipArt(stake)}chip.png',
-                                    key: ValueKey('zone-chip-${option?.id}'),
-                                    width: chipSide,
-                                    height: chipSide,
-                                  )
+                                ? motion == null
+                                      ? Image.asset(
+                                          'assets/images/coins/${_chipArt(stake)}chip.png',
+                                          key: ValueKey(
+                                            'zone-chip-${option?.id}',
+                                          ),
+                                          width: chipSide,
+                                          height: chipSide,
+                                        )
+                                      : TweenAnimationBuilder<double>(
+                                          key: ValueKey(
+                                            'settlement-chip-${option?.id}-$motion',
+                                          ),
+                                          duration: const Duration(
+                                            milliseconds: 3500,
+                                          ),
+                                          curve: Curves.easeInOut,
+                                          tween: Tween<double>(
+                                            begin: 0,
+                                            end: 1,
+                                          ),
+                                          builder: (context, progress, child) =>
+                                              Transform.translate(
+                                                offset: Offset(
+                                                  0,
+                                                  (motion ? 1 : -1) *
+                                                      progress *
+                                                      chipSide *
+                                                      4,
+                                                ),
+                                                child: Opacity(
+                                                  opacity: 1 - progress,
+                                                  child: child,
+                                                ),
+                                              ),
+                                          child: Image.asset(
+                                            'assets/images/coins/${_chipArt(stake)}chip.png',
+                                            key: ValueKey(
+                                              'settlement-chip-image-${option?.id}',
+                                            ),
+                                            width: chipSide,
+                                            height: chipSide,
+                                          ),
+                                        )
                                 : null,
                           ),
                         );
@@ -1927,4 +1920,15 @@ String _formatOdds(num odds) {
 num? _poolAmount(BaccaratResultOption? option, Map<String, num> totals) {
   if (option == null) return null;
   return totals[option.key] ?? totals['${option.id}'];
+}
+
+BaccaratResultOption? _optionForKeys(
+  Map<String, BaccaratResultOption> options,
+  List<String> keys,
+) {
+  for (final key in keys) {
+    final option = options[key];
+    if (option != null) return option;
+  }
+  return null;
 }

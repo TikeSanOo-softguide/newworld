@@ -113,7 +113,15 @@ class AuthService {
         diagnosticLabel: 'login',
       );
 
-      final responseToken = json['accessToken']?.toString() ?? '';
+      final bodyAccessToken = json['accessToken']?.toString() ?? '';
+      // Production often sets Secure cookies and omits accessToken when Origin
+      // is missing. Flutter uses HTTP + Bearer, so lift the JWT from Set-Cookie.
+      final cookieAccessToken = !isCookieTransport && bodyAccessToken.isEmpty
+          ? (_api.lastMemberAuthCookieValue ?? '')
+          : '';
+      final responseToken = bodyAccessToken.isNotEmpty
+          ? bodyAccessToken
+          : cookieAccessToken;
       final hasCookieSession = responseToken.isEmpty && isCookieTransport
           ? await _api.hasMemberAuthCookie(requireLatestResponse: true)
           : false;
@@ -124,6 +132,7 @@ class AuthService {
           'memberAuthCookieReceived': _api.lastResponseHadMemberAuthCookie,
           'memberAuthCookieSecure': _api.lastMemberAuthCookieIsSecure,
           'memberAuthCookieUsable': hasCookieSession,
+          'bearerFromAuthCookie': cookieAccessToken.isNotEmpty,
         },
       );
       final token = responseToken.isNotEmpty
@@ -135,6 +144,8 @@ class AuthService {
         'authentication_credential_verified',
         fields: {
           'accessTokenPresent': responseToken.isNotEmpty,
+          'accessTokenFromBody': bodyAccessToken.isNotEmpty,
+          'accessTokenFromCookie': cookieAccessToken.isNotEmpty,
           'authCookiePresent': hasCookieSession,
         },
       );

@@ -16,17 +16,21 @@ const secondBigRoadColumns = 13;
 /// Detail-page bead cells retain the original 32:28 proportions.
 const listRoadCellHeightOverWidth = 28 / 32;
 
+/// Detail-page main roads use square cells so the 6-row boards retain more
+/// vertical space without changing their logical grid dimensions.
+const detailRoadCellHeightOverWidth = 1.0;
+
 /// Gap between the bead plate and the Big Road on the list page, as a
 /// fraction of one bead cell.
 const listRoadGapOverBeadCell = 17 / 90;
 
 /// White space between a board edge and its grid lines, in bead-cell widths.
-/// This is about 3px on a 505px-wide board; facing margins also form the
-/// gutter between the bead plate and the big road.
-const detailBoardMarginOverBeadCell = 0.12;
+/// This padding applies to the left, right, top, and bottom of each board.
+const detailBoardMarginOverBeadCell = 0.07;
 
 /// Extra space between the two boards, beyond each board's inner margin.
-const detailBoardGapOverBeadCell = 0.04;
+/// This remains separate from the board padding.
+const detailBoardGapOverBeadCell = 0.02;
 
 /// Small white gap between the big road and the derived roads, in bead-cell
 /// widths. About 0.5 px on a 1024-wide board. List and detail share it.

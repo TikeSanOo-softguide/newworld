@@ -67,6 +67,21 @@ class _SettlementWait {
   }
 }
 
+bool _betKeyWins(String betKey, Set<String> winners) {
+  if (betKey.startsWith('lucky6') || betKey.startsWith('luckySix')) {
+    return winners.any(
+      (winner) => winner.startsWith('lucky6') || winner.startsWith('luckySix'),
+    );
+  }
+  if (betKey.startsWith('lucky7') || betKey.startsWith('luckySeven')) {
+    return winners.any(
+      (winner) =>
+          winner.startsWith('lucky7') || winner.startsWith('luckySeven'),
+    );
+  }
+  return winners.contains(betKey);
+}
+
 class GameTableDetailPage extends ConsumerStatefulWidget {
   const GameTableDetailPage({super.key, required this.deskId});
 
@@ -181,6 +196,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   int _profileReadsInFlight = 0;
   final Map<String, String> _settlementResultKey = {};
   _SettlementWait? _settlementWait;
+  Map<String, bool> _settlementMotion = const {};
+  Set<String> _settlementFinished = const {};
+  Timer? _settlementMotionTimer;
 
   bool get _holdLiveEvents => _syncBuffer.holdLiveEvents;
 
@@ -213,6 +231,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     if (_orientation.landscape) unawaited(_orientation.restorePortrait());
     _statusPhraseTimer?.cancel();
     _countdownTicker.dispose();
+    _settlementMotionTimer?.cancel();
     _crossDesk.dispose();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_resultSubscription?.cancel());
@@ -313,6 +332,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
       if (switching) {
         _settlementWait?.cancel();
+        _clearSettlementMotion();
         unawaited(_voicePlayback.stop());
         if (_orientation.landscape) unawaited(_orientation.restorePortrait());
       }
@@ -393,6 +413,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         if (phrase != null) _statusPhrase = phrase;
         if (previousRoundId != null && previousRoundId != desk.lastRoundId) {
           _clearStagedBets();
+          _clearSettlementMotion();
         }
       });
       ref.read(noBetAutoLogoutWatcherProvider.notifier).setActiveDesk(_deskId);
@@ -663,6 +684,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _onSettlementResult(result);
       return;
     }
+    _startSettlementMotion(result);
     ref.read(lobbyPreloadProvider.notifier).upsertResult(result);
     if (result.deskId != _deskId) return;
     setState(() {
@@ -690,6 +712,37 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       }
     });
     _onSettlementResult(result);
+  }
+
+  void _startSettlementMotion(LobbyRoundResult result) {
+    if (result.roundId != _desk?.lastRoundId) return;
+    final winners = result.key.split('|').toSet();
+    final motion = <String, bool>{};
+    for (final bet in _confirmedBets.byResultKey.entries) {
+      if (bet.value.amount <= 0) continue;
+      motion[bet.key] = _betKeyWins(bet.key, winners);
+    }
+    if (motion.isEmpty) return;
+
+    _settlementMotionTimer?.cancel();
+    setState(() {
+      _settlementMotion = motion;
+      _settlementFinished = const {};
+    });
+    _settlementMotionTimer = Timer(const Duration(milliseconds: 3600), () {
+      if (!mounted) return;
+      setState(() {
+        _settlementFinished = Set<String>.of(motion.keys);
+        _settlementMotion = const {};
+      });
+    });
+  }
+
+  void _clearSettlementMotion() {
+    _settlementMotionTimer?.cancel();
+    _settlementMotionTimer = null;
+    _settlementMotion = const {};
+    _settlementFinished = const {};
   }
 
   /// Bets follow the open round. The profile follows this member's result
@@ -2448,6 +2501,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                                                 content:
                                                     _crossDesk.current!.content,
                                               ),
+                                        settlementMotion: _settlementMotion,
+                                        settlementFinished: _settlementFinished,
                                       ),
                                       if (_roundPill != null)
                                         Positioned.fill(
@@ -2473,6 +2528,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                                       status?.remainingSeconds ?? 0,
                                   predictionValidity:
                                       _gameProfile.askRoadPredictionValidity,
+                                  initialPage: 1,
                                   stamp: _roadStamp(),
                                   stampColor: _roadStampColor(),
                                   statusText: _statusPhrase,

@@ -14,10 +14,15 @@ import '../detail_layout_breakpoints.dart';
 import '../detail_status_notice.dart';
 
 const detailBeadColumns = 6;
-const detailBigColumns = 13;
+const detailBigColumns = 14;
 const detailDerivedColumns = 10;
 const detailTrialStampColor = Color(0xB3F0444B);
 const detailCompactBoardMarginOverBeadCell = detailBoardMarginOverBeadCell;
+const detailMainMarkerFlex = 34;
+const detailMainBigFlex = 66;
+const detailBigResultColumns = 13;
+const detailMainBoardGapOverWidth = 0.008;
+const detailMainMarkerScale = 1.08;
 
 double _detailBoardMarginOverCell(double width) =>
     width < detailCompactWidthBreakpoint
@@ -35,13 +40,11 @@ RoadmapBoardSpacing _detailRoadmapSpacing(double width) => RoadmapBoardSpacing(
 double detailRoadBoardHeight(double width) {
   final marginOverCell = _detailBoardMarginOverCell(width);
   final listPage = _detailRoadmapSpacing(width).height(width);
-  final mainPage = _DetailBoardMetrics.forRow(
-    width,
-    columns: detailBeadColumns + detailBigColumns,
-    boards: 2,
-    marginOverCell: marginOverCell,
-    gapOverCell: detailBoardGapOverBeadCell,
-  ).cardHeight(6);
+  final mainMetrics = _detailMainMetrics(width);
+  final mainPage = math.max(
+    mainMetrics.marker.cardHeight(6),
+    mainMetrics.big.cardHeight(6),
+  );
   final derived = _DetailBoardMetrics.forRow(
     width,
     columns: detailDerivedColumns * 2,
@@ -60,20 +63,37 @@ double detailRoadBoardHeight(double width) {
 
 double detailRoadFooterHeight(double width) {
   final font = _footerFontSize(width);
-  final vertical = _beadCellWidth(width) * 0.08;
-  return font * 1.2 + vertical * 2 + 1 + _detailRoadSlack(width);
+  final vertical = font * 0.18;
+  return font + vertical * 2 + 1;
 }
 
-/// The painted grid and footer on an 1800-wide screen sit 22px short of the
-/// reference road block. The extra stays in the footer so cell size is unchanged
-/// and the white road starts at the reference position.
-double _detailRoadSlack(double width) => width * (22 / 1800);
-
-double _beadCellWidth(double width) =>
-    _detailRoadmapSpacing(width).beadCellWidth(width);
-
 double _footerFontSize(double width) =>
-    _beadCellWidth(width) * listRoadCellHeightOverWidth * 0.70;
+    (_detailMainMetrics(width).marker.cell * 0.52).clamp(11.0, 20.0);
+
+_DetailMainMetrics _detailMainMetrics(double width) {
+  final gap = width * detailMainBoardGapOverWidth;
+  final available = math.max(0.0, width - gap);
+  final totalFlex = detailMainMarkerFlex + detailMainBigFlex;
+  final markerWidth = available * detailMainMarkerFlex / totalFlex;
+  final bigWidth = available * detailMainBigFlex / totalFlex;
+  final marginOverCell = _detailBoardMarginOverCell(width);
+  final marker = _DetailBoardMetrics.forBoard(
+    markerWidth,
+    columns: detailBeadColumns,
+    marginOverCell: marginOverCell,
+    heightOverWidth: detailRoadCellHeightOverWidth,
+  );
+  final big = _DetailBoardMetrics.forBoard(
+    bigWidth,
+    columns: detailBigColumns,
+    marginOverCell: marginOverCell,
+  );
+  return _DetailMainMetrics(
+    marker: marker,
+    big: big.copyWith(heightOverWidth: marker.cell / big.cell),
+    gap: gap,
+  );
+}
 
 class BaccaratRoadmapPanel extends StatefulWidget {
   const BaccaratRoadmapPanel({
@@ -89,6 +109,7 @@ class BaccaratRoadmapPanel extends StatefulWidget {
     this.clearSignal = 0,
     this.remainingSeconds = 0,
     this.predictionValidity,
+    this.initialPage = 0,
   });
 
   final List<LobbyRoundResult> results;
@@ -104,6 +125,7 @@ class BaccaratRoadmapPanel extends StatefulWidget {
   final int clearSignal;
   final int remainingSeconds;
   final Duration? predictionValidity;
+  final int initialPage;
 
   @override
   State<BaccaratRoadmapPanel> createState() => _BaccaratRoadmapPanelState();
@@ -111,7 +133,7 @@ class BaccaratRoadmapPanel extends StatefulWidget {
 
 class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
     with SingleTickerProviderStateMixin {
-  var _page = 0;
+  late var _page = widget.initialPage;
   String? _askGuess;
   Timer? _askPredictionTimer;
   late final AnimationController _askPulseController;
@@ -279,8 +301,7 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
               ? (font * 1.7).clamp(16.0, 20.0).toDouble()
               : (font * 1.7).clamp(18.0, 32.0).toDouble();
           final statusVerticalPadding = compact ? font * 1.6 : font * 2.2;
-          final pad = _beadCellWidth(width) * 0.08;
-          final slack = _detailRoadSlack(width);
+          final pad = font * 0.18;
           final statusText = widget.statusText;
           final statusBand = statusText == null || statusText.isEmpty
               ? null
@@ -345,13 +366,9 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
                 ],
               ),
               Container(
+                key: const ValueKey('roadmap-statistics-footer'),
                 width: double.infinity,
-                padding: EdgeInsets.fromLTRB(
-                  pad * 2,
-                  pad + slack / 2,
-                  pad * 2,
-                  pad + slack / 2,
-                ),
+                padding: EdgeInsets.fromLTRB(pad * 2, pad, pad * 2, pad),
                 decoration: const BoxDecoration(
                   color: Colors.white,
                   border: Border(top: BorderSide(color: listRoadLineColor)),
@@ -359,6 +376,7 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
                 child: Row(
                   children: [
                     Expanded(
+                      flex: 62,
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
@@ -400,7 +418,8 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
                         ),
                       ),
                     ),
-                    Flexible(
+                    Expanded(
+                      flex: 38,
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerRight,
@@ -541,41 +560,131 @@ class _TitledMainPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final metrics = _DetailBoardMetrics.forRow(
-          constraints.maxWidth,
-          columns: detailBeadColumns + detailBigColumns,
-          boards: 2,
-          marginOverCell: _detailBoardMarginOverCell(constraints.maxWidth),
-          gapOverCell: detailBoardGapOverBeadCell,
+        final metrics = _detailMainMetrics(constraints.maxWidth);
+        final titleSize =
+            (math.min(metrics.marker.cell, metrics.big.cell) * 1.25).clamp(
+              12.0,
+              28.0,
+            );
+        final height = math.max(
+          metrics.marker.cardHeight(6),
+          metrics.big.cardHeight(6),
         );
-        final titleSize = (metrics.cell * listRoadCellHeightOverWidth * 1.25)
-            .clamp(12.0, 28.0);
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: metrics.boardWidth(detailBeadColumns),
-              child: _RoadCard(
-                key: const ValueKey('marker-road'),
-                road: markerRoad,
-                titleSize: titleSize,
-                margin: metrics.margin,
-                guessPulse: guessPulse,
+        return SizedBox(
+          height: height,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                flex: detailMainMarkerFlex,
+                child: _RoadCard(
+                  key: const ValueKey('marker-road'),
+                  road: markerRoad,
+                  titleSize: titleSize,
+                  margin: metrics.marker.margin,
+                  heightOverWidth: metrics.marker.heightOverWidth,
+                  markerScale: detailMainMarkerScale,
+                  guessPulse: guessPulse,
+                ),
               ),
-            ),
-            SizedBox(width: metrics.gap),
-            Expanded(
-              child: _RoadCard(
-                key: const ValueKey('big-road'),
-                road: bigRoad,
-                titleSize: titleSize,
-                margin: metrics.margin,
-                guessPulse: guessPulse,
+              SizedBox(width: metrics.gap),
+              Expanded(
+                flex: detailMainBigFlex,
+                child: _BigRoadCard(
+                  key: const ValueKey('big-road'),
+                  road: bigRoad,
+                  titleSize: titleSize,
+                  margin: metrics.big.margin,
+                  heightOverWidth: metrics.big.heightOverWidth,
+                  markerScale: detailMainMarkerScale,
+                  guessPulse: guessPulse,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         );
       },
+    );
+  }
+}
+
+class _BigRoadCard extends StatelessWidget {
+  const _BigRoadCard({
+    super.key,
+    required this.road,
+    required this.titleSize,
+    required this.margin,
+    required this.heightOverWidth,
+    required this.markerScale,
+    required this.guessPulse,
+  });
+
+  final _Road road;
+  final double titleSize;
+  final double margin;
+  final double heightOverWidth;
+  final double markerScale;
+  final double guessPulse;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: road.title,
+      child: Padding(
+        padding: EdgeInsets.all(margin),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final explanationWidth = constraints.maxWidth / detailBigColumns;
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      RoadmapGridView(
+                        key: const ValueKey('road-grid-big'),
+                        grid: road.grid,
+                        cellWidth: 12,
+                        cellHeight: 12,
+                        visibleRows: road.rows,
+                        visibleColumns: detailBigResultColumns,
+                        heightOverWidth: heightOverWidth,
+                        boardColor: listRoadBoardColor,
+                        gridLineColor: listRoadLineColor,
+                        gridLineWidth: 1,
+                        referenceMarkers: true,
+                        markerScale: markerScale,
+                        guessPulse: guessPulse,
+                      ),
+                      RoadmapTitleWatermark(label: road.title, size: titleSize),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: explanationWidth,
+                  child: ColoredBox(
+                    key: ValueKey('roadmap-explanation-rail'),
+                    color: listRoadBoardColor,
+                    child: Center(
+                      child: Text(
+                        '路\n单\n说\n明',
+                        textAlign: TextAlign.start,
+                        style: TextStyle(
+                          color: const Color(0xFF245ED0),
+                          fontSize: (explanationWidth * 0.28).clamp(8.0, 11.0),
+                          fontWeight: FontWeight.w500,
+                          height: 1.1,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 }
@@ -693,11 +802,37 @@ class _DetailBoardMetrics {
     required this.cell,
     required this.margin,
     required this.gap,
+    this.heightOverWidth = listRoadCellHeightOverWidth,
   });
 
   final double cell;
   final double margin;
   final double gap;
+  final double heightOverWidth;
+
+  _DetailBoardMetrics copyWith({double? heightOverWidth}) =>
+      _DetailBoardMetrics(
+        cell: cell,
+        margin: margin,
+        gap: gap,
+        heightOverWidth: heightOverWidth ?? this.heightOverWidth,
+      );
+
+  static _DetailBoardMetrics forBoard(
+    double width, {
+    required int columns,
+    double marginOverCell = detailBoardMarginOverBeadCell,
+    double heightOverWidth = listRoadCellHeightOverWidth,
+  }) {
+    final units = columns + marginOverCell * 2;
+    final cell = width <= 0 || units <= 0 ? 0.0 : width / units;
+    return _DetailBoardMetrics(
+      cell: cell,
+      margin: cell * marginOverCell,
+      gap: 0,
+      heightOverWidth: heightOverWidth,
+    );
+  }
 
   static _DetailBoardMetrics forRow(
     double width, {
@@ -715,14 +850,27 @@ class _DetailBoardMetrics {
       cell: cell,
       margin: cell * marginOverCell,
       gap: cell * gapOverCell,
+      heightOverWidth: listRoadCellHeightOverWidth,
     );
   }
 
   double boardWidth(int columns) => margin * 2 + cell * columns;
 
-  double gridHeight(int rows) => cell * listRoadCellHeightOverWidth * rows;
+  double gridHeight(int rows) => cell * heightOverWidth * rows;
 
   double cardHeight(int rows) => margin * 2 + gridHeight(rows);
+}
+
+class _DetailMainMetrics {
+  const _DetailMainMetrics({
+    required this.marker,
+    required this.big,
+    required this.gap,
+  });
+
+  final _DetailBoardMetrics marker;
+  final _DetailBoardMetrics big;
+  final double gap;
 }
 
 class _RoadCard extends StatelessWidget {
@@ -733,6 +881,8 @@ class _RoadCard extends StatelessWidget {
     required this.guessPulse,
     this.margin = 0,
     this.subcellGrid = false,
+    this.heightOverWidth = listRoadCellHeightOverWidth,
+    this.markerScale = 1,
   });
 
   final _Road road;
@@ -740,6 +890,8 @@ class _RoadCard extends StatelessWidget {
   final double guessPulse;
   final double margin;
   final bool subcellGrid;
+  final double heightOverWidth;
+  final double markerScale;
 
   @override
   Widget build(BuildContext context) {
@@ -758,11 +910,12 @@ class _RoadCard extends StatelessWidget {
               cellHeight: 12,
               visibleRows: fineCells ? road.rows * 2 : road.rows,
               visibleColumns: fineCells ? road.columns * 2 : road.columns,
-              heightOverWidth: listRoadCellHeightOverWidth,
+              heightOverWidth: heightOverWidth,
               boardColor: listRoadBoardColor,
               gridLineColor: listRoadLineColor,
               gridLineWidth: 1,
               referenceMarkers: true,
+              markerScale: markerScale,
               subcellGrid: subcellGrid && !fineCells,
               guessPulse: guessPulse,
             ),
@@ -790,10 +943,14 @@ class _CountLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(right: fontSize * 0.45),
+      padding: EdgeInsets.only(right: fontSize * 0.36),
       child: Text.rich(
         TextSpan(
-          style: TextStyle(fontSize: fontSize, height: 1),
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w600,
+            height: 1,
+          ),
           children: [
             TextSpan(
               text: '$label:',

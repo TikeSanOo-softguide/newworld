@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import 'roadmap_models.dart';
 
+const beadPlateMarkerDiameterOverCell = 0.84;
+
 class RoadmapGridView extends StatelessWidget {
   const RoadmapGridView({
     super.key,
@@ -18,6 +20,7 @@ class RoadmapGridView extends StatelessWidget {
     this.gridLineColor = const Color(0xFF858585),
     this.gridLineWidth = 0.65,
     this.referenceMarkers = false,
+    this.markerScale = 1,
     this.subcellGrid = false,
     this.guessPulse = 0,
   });
@@ -37,6 +40,9 @@ class RoadmapGridView extends StatelessWidget {
 
   /// List-page marker size, stroke, and color taken from the roadmap reference.
   final bool referenceMarkers;
+
+  /// Detail-only enlargement applied around each marker's existing center.
+  final double markerScale;
 
   /// Draws a line through the middle of each logical cell. Derived-road
   /// markers already sit in those halves. Detail page 3 uses this so the
@@ -144,6 +150,7 @@ class RoadmapGridView extends StatelessWidget {
       gridLineColor: gridLineColor,
       gridLineWidth: gridLineWidth,
       referenceMarkers: referenceMarkers,
+      markerScale: markerScale,
       subcellGrid: subcellGrid,
       guessPulse: guessPulse,
     );
@@ -173,6 +180,7 @@ class RoadmapGridPainter extends CustomPainter {
     this.gridLineColor = const Color(0xFF858585),
     this.gridLineWidth = 0.65,
     this.referenceMarkers = false,
+    this.markerScale = 1,
     this.subcellGrid = false,
     this.guessPulse = 0,
   });
@@ -185,6 +193,7 @@ class RoadmapGridPainter extends CustomPainter {
   final Color gridLineColor;
   final double gridLineWidth;
   final bool referenceMarkers;
+  final double markerScale;
   final bool subcellGrid;
   final double guessPulse;
 
@@ -258,7 +267,8 @@ class RoadmapGridPainter extends CustomPainter {
 
     switch (marker.shape) {
       case RoadmapMarkerShape.ring:
-        final span = math.min(cellWidthForMarker, cellHeightForMarker);
+        final span =
+            math.min(cellWidthForMarker, cellHeightForMarker) * markerScale;
         // Reference rings are circles. Bead rings are 90% of the shorter
         // cell side. Big-road rings are 85% of the longer side, which meets
         // the top and bottom grid lines of the shorter cell.
@@ -267,7 +277,8 @@ class RoadmapGridPainter extends CustomPainter {
                   ? span * 0.40
                   : switch (grid.type) {
                       RoadmapType.bigEye => span * 0.36,
-                      RoadmapType.marker => span * 0.46,
+                      RoadmapType.marker =>
+                        span * beadPlateMarkerDiameterOverCell / 2,
                       RoadmapType.big || RoadmapType.secondBig => span * 0.44,
                       _ => span * 0.42,
                     }
@@ -309,7 +320,8 @@ class RoadmapGridPainter extends CustomPainter {
           _drawTie(canvas, center, radius, marker);
         }
       case RoadmapMarkerShape.solid:
-        final span = math.min(cellWidthForMarker, cellHeightForMarker);
+        final span =
+            math.min(cellWidthForMarker, cellHeightForMarker) * markerScale;
         final markerRadius =
             span *
             (marker.isGuess && referenceMarkers
@@ -319,7 +331,8 @@ class RoadmapGridPainter extends CustomPainter {
                 : 0.36);
         canvas.drawCircle(center, markerRadius, Paint()..color = color);
       case RoadmapMarkerShape.slash:
-        final span = math.min(cellWidthForMarker, cellHeightForMarker);
+        final span =
+            math.min(cellWidthForMarker, cellHeightForMarker) * markerScale;
         final slashPaint = Paint()
           ..color = color
           ..strokeWidth = math.max(
@@ -367,11 +380,25 @@ class RoadmapGridPainter extends CustomPainter {
           : const Color(0xFF13B832)
       ..strokeWidth = math.max(1.4, radius * 0.42)
       ..strokeCap = StrokeCap.square;
-    canvas.drawLine(
-      Offset(center.dx - radius * 0.88, center.dy + radius * 0.88),
-      Offset(center.dx + radius * 0.88, center.dy - radius * 0.18),
-      tiePaint,
+    final lineStart = Offset(
+      center.dx - radius * 0.88,
+      center.dy + radius * 0.88,
     );
+    final lineEnd = Offset(
+      center.dx + radius * 0.88,
+      center.dy - radius * 0.18,
+    );
+    if (grid.type == RoadmapType.big || grid.type == RoadmapType.secondBig) {
+      final clipPath = Path()
+        ..addOval(Rect.fromCircle(center: center, radius: radius));
+      canvas
+        ..save()
+        ..clipPath(clipPath)
+        ..drawLine(lineStart, lineEnd, tiePaint)
+        ..restore();
+    } else {
+      canvas.drawLine(lineStart, lineEnd, tiePaint);
+    }
     _drawText(
       canvas,
       '${marker.tieCount}',
@@ -430,6 +457,7 @@ class RoadmapGridPainter extends CustomPainter {
       oldDelegate.gridLineColor != gridLineColor ||
       oldDelegate.gridLineWidth != gridLineWidth ||
       oldDelegate.referenceMarkers != referenceMarkers ||
+      oldDelegate.markerScale != markerScale ||
       oldDelegate.subcellGrid != subcellGrid ||
       oldDelegate.guessPulse != guessPulse;
 }

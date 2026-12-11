@@ -18,9 +18,11 @@ abstract final class AppConfig {
   /// Socket.IO derives its host by removing that suffix.
   static String get apiBaseUrl {
     if (_apiBaseUrlOverride.isNotEmpty) return _apiBaseUrlOverride;
-    // if (kIsWeb) return 'http://localhost:3001/api';
-    // return 'http://192.168.10.176:3001/api';
+    // Remote server
     return 'http://103.110.183.59/api';
+    // Local:
+    // if (kIsWeb) return 'http://localhost:3001/api';
+    // return 'http://192.168.10.241:3001/api';
   }
 
   static AuthTransport get authTransport => authTransportFor(apiBaseUrl);
@@ -36,9 +38,8 @@ abstract final class AppConfig {
         if (uri?.scheme.toLowerCase() == 'https') {
           return AuthTransport.cookie;
         }
-        return uri != null && isLocalDevelopmentHost(uri.host)
-            ? AuthTransport.bearer
-            : AuthTransport.cookie;
+        // HTTP (local or remote) uses Bearer — Cookie requires HTTPS.
+        return AuthTransport.bearer;
       default:
         throw StateError('AUTH_TRANSPORT must be "bearer" or "cookie".');
     }
@@ -46,8 +47,11 @@ abstract final class AppConfig {
 
   static bool isSafeAuthenticationUri(Uri uri) {
     final scheme = uri.scheme.toLowerCase();
-    return scheme == 'https' ||
-        (scheme == 'http' && isLocalDevelopmentHost(uri.host));
+    if (scheme == 'https') return true;
+    if (scheme != 'http') return false;
+    // Local HTTP always OK; remote HTTP only with Bearer (no Cookie over cleartext).
+    if (isLocalDevelopmentHost(uri.host)) return true;
+    return authTransportFor(uri.toString()) == AuthTransport.bearer;
   }
 
   static bool isLocalDevelopmentHost(String host) {

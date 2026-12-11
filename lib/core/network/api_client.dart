@@ -47,6 +47,7 @@ class ApiClient {
   Set<String> _lastResponseCookieNames = {};
   bool _lastResponseHadSetCookieHeader = false;
   bool _lastMemberAuthCookieSecure = false;
+  String? _lastMemberAuthCookieValue;
 
   bool get lastResponseHadSetCookieHeader => _lastResponseHadSetCookieHeader;
 
@@ -54,6 +55,10 @@ class ApiClient {
       _lastResponseCookieNames.contains(AppConstants.memberAuthCookieName);
 
   bool get lastMemberAuthCookieIsSecure => _lastMemberAuthCookieSecure;
+
+  /// JWT from the latest `member_auth_token` Set-Cookie, if present.
+  /// Used as a Bearer fallback when the login JSON omits `accessToken`.
+  String? get lastMemberAuthCookieValue => _lastMemberAuthCookieValue;
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final normalizedBase = baseUrl.endsWith('/')
@@ -149,6 +154,7 @@ class ApiClient {
     _lastResponseCookieNames = {};
     _lastResponseHadSetCookieHeader = header != null && header.isNotEmpty;
     _lastMemberAuthCookieSecure = false;
+    _lastMemberAuthCookieValue = null;
     if (header == null || header.isEmpty) return;
 
     final cookies = <Cookie>[];
@@ -160,10 +166,19 @@ class ApiClient {
       }
     }
     _lastResponseCookieNames = cookies.map((cookie) => cookie.name).toSet();
-    _lastMemberAuthCookieSecure = cookies.any(
-      (cookie) =>
-          cookie.name == AppConstants.memberAuthCookieName && cookie.secure,
-    );
+    Cookie? memberAuth;
+    for (final cookie in cookies) {
+      if (cookie.name == AppConstants.memberAuthCookieName) {
+        memberAuth = cookie;
+        break;
+      }
+    }
+    final memberAuthValue = memberAuth?.value;
+    _lastMemberAuthCookieValue =
+        memberAuthValue != null && memberAuthValue.isNotEmpty
+        ? memberAuthValue
+        : null;
+    _lastMemberAuthCookieSecure = memberAuth?.secure ?? false;
     if (authTransport == AuthTransport.cookie &&
         AppConfig.isSafeAuthenticationUri(uri)) {
       await cookieJar.saveFromResponse(uri, cookies);

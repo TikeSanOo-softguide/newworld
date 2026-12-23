@@ -23,13 +23,11 @@ class DetailSyncBuffer {
 
   bool profileReady(int generation) => _profilesReady.contains(generation);
 
-  void addResult(LobbyRoundResult result) => _add(
-    SyncBufferedEvent.result(id: _nextId++, result: result),
-  );
+  void addResult(LobbyRoundResult result) =>
+      _add(SyncBufferedEvent.result(id: _nextId++, result: result));
 
-  void addCards(DeskCardSnapshot snapshot) => _add(
-    SyncBufferedEvent.cards(id: _nextId++, snapshot: snapshot),
-  );
+  void addCards(DeskCardSnapshot snapshot) =>
+      _add(SyncBufferedEvent.cards(id: _nextId++, snapshot: snapshot));
 
   void addBalance(MemberBalanceChange change) => _add(
     SyncBufferedEvent.balance(
@@ -39,17 +37,14 @@ class DetailSyncBuffer {
     ),
   );
 
-  void addTimer(int seconds) => _add(
-    SyncBufferedEvent.timer(id: _nextId++, seconds: seconds),
-  );
+  void addTimer(int seconds) =>
+      _add(SyncBufferedEvent.timer(id: _nextId++, seconds: seconds));
 
-  void addStatus(String status) => _add(
-    SyncBufferedEvent.status(id: _nextId++, status: status),
-  );
+  void addStatus(String status) =>
+      _add(SyncBufferedEvent.status(id: _nextId++, status: status));
 
-  void addPool(LobbyDeskPoolTotalsUpdate update) => _add(
-    SyncBufferedEvent.pool(id: _nextId++, pool: update),
-  );
+  void addPool(LobbyDeskPoolTotalsUpdate update) =>
+      _add(SyncBufferedEvent.pool(id: _nextId++, pool: update));
 
   void addShoeFinished() => _add(SyncBufferedEvent.shoe(id: _nextId++));
 
@@ -210,9 +205,53 @@ List<LobbyRoundResult> reconcileResults({
 }) {
   var results = base;
   for (final result in incoming) {
-    final same = results.where((existing) => existing.roundId == result.roundId);
+    final same = results.where(
+      (existing) => existing.roundId == result.roundId,
+    );
     if (same.length == 1 && same.first.key == result.key) continue;
     results = mergeLobbyRoundResults(results, [result]);
   }
   return results;
+}
+
+String settlementAnimationIdentity(LobbyRoundResult result) =>
+    '${result.deskId}:${result.roundId}';
+
+Map<String, num> settlementAmountsForRound({
+  required int resultRoundId,
+  required int? openRoundId,
+  required Map<String, num> confirmedByKey,
+  required Map<int, num> pendingById,
+  required int? pendingRoundId,
+  required Map<int, String> resultKeyById,
+  Map<int, num>? rememberedById,
+}) {
+  final amounts = <String, num>{};
+  // Snapshot chips still on the board. The member site freezes display bets at
+  // result time so a late "Round finished" refresh cannot wipe them before the
+  // win/lose motion starts. Do not require resultRoundId == openRoundId for
+  // confirmed stakes: the open round can advance while those chips are visible.
+  for (final entry in confirmedByKey.entries) {
+    if (entry.value > 0) amounts[entry.key] = entry.value;
+  }
+  if (pendingRoundId == resultRoundId) {
+    for (final entry in pendingById.entries) {
+      if (entry.value <= 0) continue;
+      final key = resultKeyById[entry.key];
+      if (key == null) continue;
+      amounts.update(
+        key,
+        (amount) => amount + entry.value,
+        ifAbsent: () => entry.value,
+      );
+    }
+  }
+  if (amounts.isEmpty && rememberedById != null) {
+    for (final entry in rememberedById.entries) {
+      if (entry.value <= 0) continue;
+      final key = resultKeyById[entry.key];
+      if (key != null) amounts[key] = entry.value;
+    }
+  }
+  return Map.unmodifiable(amounts);
 }

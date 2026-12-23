@@ -7,6 +7,7 @@ import '../../core/router/app_router.dart';
 import '../../core/storage/secure_storage.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_dialog.dart';
+import '../../core/widgets/common_notice_modal.dart';
 import '../auth/auth_service.dart';
 
 class SettingsPage extends ConsumerStatefulWidget {
@@ -21,7 +22,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   String? _displayName;
   String _balance = '0';
   bool _loggingOut = false;
-  bool _openingBettingReport = false;
 
   @override
   void initState() {
@@ -51,26 +51,30 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
+  static const _usdtInfoParagraphs = [
+    '1.本公司支持USDT(泰达币)支付，USDT支付隐密，安全，快捷。用户无需姓名或银行卡号即可完成交易。1USDT约等于1美元。',
+    '2.USDT不受任何银行监管，用户可以放心存放在比特派或其他数字钱包里',
+    '3.用户可通过数字货币交易平台(如欧易平台，币安平台等)，购买USDT,也可以通过下U商进行购买或与本司购买，与本司进行支付，兑换成人民币进行游戏。也可开设U币游戏结算的账户,安卓手机需要翻墙用国外网络下载,网站bitpie.com软件名:bitpie(比特派)钱包,苹果手机需要更换国外ID才能下载.',
+    '***注意钱包有12个英文单词是备份助记词,不能拍照,不能抓图,不能忘记,最好手动登记***',
+  ];
+
   Future<void> _showUsdtInfo() {
-    return showDialog<void>(
+    return showCommonNoticeModal(
       context: context,
-      builder: (context) => const _UsdtInfoDialog(),
+      paragraphs: _usdtInfoParagraphs,
     );
   }
 
   Future<void> _logout() async {
-    final accepted = await showGoldDialog(
-      context: context,
-      kind: GoldDialogKind.confirm,
-      title: '提示',
-      message: '确定要注销登录吗？',
-      cancelLabel: '取消',
-    );
-    if (!accepted || !mounted || _loggingOut) return;
+    if (_loggingOut) return;
     setState(() => _loggingOut = true);
-    await ref.read(authServiceProvider).logout();
-    if (!mounted) return;
-    context.go(AppRoutes.login);
+    try {
+      await ref.read(authServiceProvider).logout(waitForRemote: false);
+    } catch (error) {
+      debugPrint('Local logout cleanup failed: ${error.runtimeType}');
+    } finally {
+      if (mounted) context.go(AppRoutes.login);
+    }
   }
 
   void _returnToLobby() {
@@ -78,16 +82,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       context.pop();
     } else {
       context.go(AppRoutes.lobby);
-    }
-  }
-
-  Future<void> _openBettingReport() async {
-    if (_openingBettingReport) return;
-    setState(() => _openingBettingReport = true);
-    try {
-      await context.push(AppRoutes.bettingReport);
-    } finally {
-      if (mounted) setState(() => _openingBettingReport = false);
     }
   }
 
@@ -183,22 +177,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                   loading: _loggingOut,
                                   height: cellHeight,
                                 ),
-                                _SettingsMenuTile(
-                                  key: const ValueKey(
-                                    'settings-betting-report',
-                                  ),
-                                  icon: const Icon(
-                                    Icons.receipt_long_rounded,
-                                    size: 40,
-                                    color: Color(0xFF168FD3),
-                                  ),
-                                  label: '下注记录',
-                                  onTap: _openingBettingReport
-                                      ? null
-                                      : _openBettingReport,
-                                  loading: _openingBettingReport,
-                                  height: cellHeight,
-                                ),
+                                SizedBox(height: cellHeight),
                                 SizedBox(height: cellHeight),
                               ],
                             ),
@@ -424,84 +403,6 @@ class _LobbyButton extends StatelessWidget {
         textStyle: const TextStyle(fontSize: 22, fontWeight: FontWeight.w400),
       ),
       child: const Text('返回大厅'),
-    );
-  }
-}
-
-class _UsdtInfoDialog extends StatelessWidget {
-  const _UsdtInfoDialog();
-
-  static const _information =
-      '本公司支持 USDT (泰达币) 支付，USDT 支付隐密，安全，快捷。用户无需姓名或银行卡号即可完成交易。1USDT (泰达币) 约等于1美元。 USDT 不受任何银行监管，用户可放心存放在bitpie (比特派) 或其他数字钱包里。 用户可通过数字货币交易平台 (如欧易平台，币安平台等)，购买USDT，也可通过地下U商进行购买或与本公司购买，与本公司进行支付，兑换成人民币进行游戏。也可开设U币游戏结算的账户 安卓手机需要翻墙用国外网络下载，网站：bitpie.com 软件名：bitpie (比特派) 钱包，苹果手机需要更换国外ID才能下载。';
-
-  static const _warning = '***注意钱包有12个英文单词是备份助记词，不能拍照，不能抓图，不能忘记，最好手动登记***';
-
-  @override
-  Widget build(BuildContext context) {
-    final height = MediaQuery.of(context).size.height;
-
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 600, maxHeight: height * 0.82),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0x99C6A15B)),
-            gradient: const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0xF2302416), Color(0xF614100C), Color(0xFA0C0A08)],
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'USDT说明',
-                style: TextStyle(
-                  color: CasinoColors.gold,
-                  fontSize: 19,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Flexible(
-                child: SingleChildScrollView(
-                  child: Column(
-                    children: [
-                      const Text(
-                        _information,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: Color(0xFFF4E7C3),
-                          fontSize: 14,
-                          height: 1.6,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      const Text(
-                        _warning,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: CasinoColors.gold,
-                          fontSize: 14,
-                          height: 1.6,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              GoldButton(label: '确定', onPressed: () => Navigator.pop(context)),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

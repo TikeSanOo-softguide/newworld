@@ -16,6 +16,7 @@ dependencies:
   go_router: ^18.1.0
   shared_preferences: ^2.5.6
   flutter_secure_storage: ^11.2.0
+  connectivity_plus: ^6.1.4
   cookie_jar: ^4.0.9
   http: ^1.6.0
   web_socket_channel: ^3.0.3
@@ -29,6 +30,8 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  integration_test:
+    sdk: flutter
   flutter_lints: ^6.0.0
 
 flutter:
@@ -37,14 +40,10 @@ flutter:
     - assets/images/logo.png
     - assets/images/splash_image.jpg
     - assets/images/splash_image.png
-    - assets/images/ui_select_bg.jpg
     - assets/images/ui_select_bg.png
     - assets/images/login_bg.png
-    - assets/images/login_bg.jpg
-    - assets/images/terms_bg.jpg
-    - assets/images/cctv_baccarat_table.png
-    - assets/images/baccarat_table_ref.jpg
-    - assets/images/baccarat_home_ui.jpg
+    - assets/images/loading_bg.png
+    - assets/images/agreement_header.png
     - assets/images/coins/
     - assets/images/cards/
     - assets/voices/

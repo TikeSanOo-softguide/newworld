@@ -19,6 +19,7 @@ class NoBetAutoLogoutState {
     this.activeDeskId,
     this.consecutiveNoBetResults = 0,
     this.dialogRequested = false,
+    this.logoutPending = false,
     this.logoutStarted = false,
   });
 
@@ -26,6 +27,7 @@ class NoBetAutoLogoutState {
   final int? activeDeskId;
   final int consecutiveNoBetResults;
   final bool dialogRequested;
+  final bool logoutPending;
   final bool logoutStarted;
 
   NoBetAutoLogoutState copyWith({
@@ -34,6 +36,7 @@ class NoBetAutoLogoutState {
     bool clearActiveDesk = false,
     int? consecutiveNoBetResults,
     bool? dialogRequested,
+    bool? logoutPending,
     bool? logoutStarted,
   }) {
     return NoBetAutoLogoutState(
@@ -42,6 +45,7 @@ class NoBetAutoLogoutState {
       consecutiveNoBetResults:
           consecutiveNoBetResults ?? this.consecutiveNoBetResults,
       dialogRequested: dialogRequested ?? this.dialogRequested,
+      logoutPending: logoutPending ?? this.logoutPending,
       logoutStarted: logoutStarted ?? this.logoutStarted,
     );
   }
@@ -63,7 +67,11 @@ class NoBetAutoLogoutWatcher extends Notifier<NoBetAutoLogoutState> {
     return const NoBetAutoLogoutState();
   }
 
-  void startSession({required String token, required int? memberUserId}) {
+  void startSession({
+    required String token,
+    required int? memberUserId,
+    String diagnosticSource = 'unspecified',
+  }) {
     if (token.trim().isEmpty) {
       stopSession();
       return;
@@ -82,10 +90,9 @@ class NoBetAutoLogoutWatcher extends Notifier<NoBetAutoLogoutState> {
     _sessionToken = token;
     _memberUserId = memberUserId;
     _sessionActive = true;
-    _resultSubscription ??= ref
-        .read(lobbySocketServiceProvider)
-        .results
-        .listen(processResult);
+    final socket = ref.read(lobbySocketServiceProvider);
+    socket.recordSessionActivation(source: diagnosticSource);
+    _resultSubscription ??= socket.results.listen(processResult);
   }
 
   void setActiveDesk(int? deskId) {
@@ -111,15 +118,14 @@ class NoBetAutoLogoutWatcher extends Notifier<NoBetAutoLogoutState> {
   }
 
   void processResult(LobbyRoundResult result) {
-    final deskId = _activeDeskId;
     final memberUserId = _memberUserId;
-    if (!_sessionActive ||
-        deskId == null ||
-        memberUserId == null ||
-        result.deskId != deskId ||
-        state.dialogRequested) {
+    if (!_sessionActive || memberUserId == null || state.dialogRequested) {
       return;
     }
+    // With a table open, only that table counts. Otherwise every signed-in
+    // page, including the agreement notice, counts the desks already in view.
+    final deskId = _activeDeskId;
+    if (deskId != null && result.deskId != deskId) return;
 
     final resultKey = '${result.deskId}:${result.roundId}';
     if (!_processedResults.add(resultKey)) return;
@@ -141,7 +147,13 @@ class NoBetAutoLogoutWatcher extends Notifier<NoBetAutoLogoutState> {
 
   bool beginLogout() {
     if (!state.dialogRequested || state.logoutStarted) return false;
-    state = state.copyWith(logoutStarted: true);
+    state = state.copyWith(logoutPending: false, logoutStarted: true);
+    return true;
+  }
+
+  bool markLogoutPending() {
+    if (!state.dialogRequested || state.logoutStarted) return false;
+    state = state.copyWith(logoutPending: true);
     return true;
   }
 }

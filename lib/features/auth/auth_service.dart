@@ -46,11 +46,17 @@ class AuthResult {
 }
 
 class AuthException implements Exception {
-  AuthException(this.message, {this.lockedUntil, this.sessionExpired = false});
+  AuthException(
+    this.message, {
+    this.lockedUntil,
+    this.sessionExpired = false,
+    this.networkFailure = false,
+  });
 
   final String message;
   final int? lockedUntil;
   final bool sessionExpired;
+  final bool networkFailure;
 
   @override
   String toString() => message;
@@ -74,6 +80,8 @@ class AuthService {
   final LobbySocketService _lobbySocket;
   final NoBetAutoLogoutWatcher noBetAutoLogoutWatcher;
   Future<void>? _logoutInFlight;
+  String? _remoteLogoutKey;
+  Future<void>? _remoteLogoutFuture;
 
   Future<AuthResult> login({
     required String account,
@@ -90,7 +98,10 @@ class AuthService {
     }
 
     noBetAutoLogoutWatcher.stopSession();
-    _lobbySocket.disconnect();
+    _lobbySocket.disconnect(
+      diagnosticReason: 'auth_service_login',
+      diagnosticSessionActive: false,
+    );
 
     try {
       final isCookieTransport = _api.authTransport == AuthTransport.cookie;
@@ -212,6 +223,8 @@ class AuthService {
         'setTrialUser',
         () => _secure.setTrialUser(trialUser),
       );
+      _remoteLogoutKey = null;
+      _remoteLogoutFuture = null;
       LoginDiagnostics.event(
         'secure_storage_completed',
         fields: {'success': true},
@@ -224,6 +237,7 @@ class AuthService {
       noBetAutoLogoutWatcher.startSession(
         token: token,
         memberUserId: int.tryParse(userId),
+        diagnosticSource: 'auth_service_login',
       );
 
       LoginDiagnostics.event(
@@ -253,9 +267,12 @@ class AuthService {
       }
       throw AuthException(error.message.isEmpty ? '登录失败，请稍后重试' : error.message);
     } on http.ClientException {
-      throw AuthException('无法连接服务器，请确认 API 服务已启动');
+      throw AuthException(
+        '无法连接服务器，请确认 API 服务已启动',
+        networkFailure: true,
+      );
     } on TimeoutException {
-      throw AuthException('请求超时，请稍后重试');
+      throw AuthException('请求超时，请稍后重试', networkFailure: true);
     } on FormatException {
       throw AuthException('服务器响应格式错误');
     }
@@ -339,9 +356,12 @@ class AuthService {
     } on ApiException catch (error) {
       throw AuthException(error.message.isEmpty ? '修改失败，请稍后重试' : error.message);
     } on http.ClientException {
-      throw AuthException('无法连接服务器，请确认 API 服务已启动');
+      throw AuthException(
+        '无法连接服务器，请确认 API 服务已启动',
+        networkFailure: true,
+      );
     } on TimeoutException {
-      throw AuthException('请求超时，请稍后重试');
+      throw AuthException('请求超时，请稍后重试', networkFailure: true);
     }
 
     await logout();
@@ -395,9 +415,12 @@ class AuthService {
         sessionExpired: sessionExpired,
       );
     } on http.ClientException {
-      throw AuthException('无法连接服务器，请确认 API 服务已启动');
+      throw AuthException(
+        '无法连接服务器，请确认 API 服务已启动',
+        networkFailure: true,
+      );
     } on TimeoutException {
-      throw AuthException('请求超时，请稍后重试');
+      throw AuthException('请求超时，请稍后重试', networkFailure: true);
     } on FormatException {
       throw AuthException('服务器响应格式错误');
     }
@@ -434,9 +457,12 @@ class AuthService {
     } on ApiException catch (error) {
       throw AuthException(error.message.isEmpty ? '读取账号失败' : error.message);
     } on http.ClientException {
-      throw AuthException('无法连接服务器，请确认 API 服务已启动');
+      throw AuthException(
+        '无法连接服务器，请确认 API 服务已启动',
+        networkFailure: true,
+      );
     } on TimeoutException {
-      throw AuthException('请求超时，请稍后重试');
+      throw AuthException('请求超时，请稍后重试', networkFailure: true);
     }
   }
 
@@ -462,19 +488,22 @@ class AuthService {
     return false;
   }
 
-  Future<void> logout() {
+  Future<void> logout({bool waitForRemote = true}) {
     final inFlight = _logoutInFlight;
     if (inFlight != null) return inFlight;
-    final operation = _performLogout();
+    final operation = _performLogout(waitForRemote: waitForRemote);
     _logoutInFlight = operation;
     return operation.whenComplete(() {
       if (identical(_logoutInFlight, operation)) _logoutInFlight = null;
     });
   }
 
-  Future<void> _performLogout() async {
+  Future<void> _performLogout({required bool waitForRemote}) async {
     noBetAutoLogoutWatcher.stopSession();
-    _lobbySocket.disconnect();
+    _lobbySocket.disconnect(
+      diagnosticReason: 'auth_service_logout',
+      diagnosticSessionActive: false,
+    );
     String? token;
     String? userId;
     Object? storageReadError;
@@ -485,19 +514,6 @@ class AuthService {
     } catch (error, stackTrace) {
       storageReadError = error;
       storageReadStackTrace = stackTrace;
-    }
-
-    if (storageReadError == null && userId != null && userId.isNotEmpty) {
-      final parsedId = int.tryParse(userId);
-      try {
-        await _api.postJson(
-          AppEndpoints.logout,
-          token: token,
-          body: {'userId': parsedId ?? userId},
-        );
-      } catch (error) {
-        debugPrint('Member logout request failed: ${error.runtimeType}');
-      }
     }
 
     Object? cleanupError;
@@ -516,6 +532,14 @@ class AuthService {
       cleanupStackTrace ??= stackTrace;
       debugPrint('Local cookie cleanup failed: ${error.runtimeType}');
     }
+    if (storageReadError == null && userId != null && userId.isNotEmpty) {
+      final remoteLogout = _sendRemoteLogout(token, userId);
+      if (waitForRemote) {
+        await remoteLogout;
+      } else {
+        unawaited(remoteLogout);
+      }
+    }
     if (cleanupError != null && cleanupStackTrace != null) {
       Error.throwWithStackTrace(cleanupError, cleanupStackTrace);
     }
@@ -526,6 +550,28 @@ class AuthService {
       );
       Error.throwWithStackTrace(storageReadError, storageReadStackTrace);
     }
+  }
+
+  Future<void> _sendRemoteLogout(String? token, String userId) {
+    final key = '${token ?? ''}:$userId';
+    if (_remoteLogoutKey == key && _remoteLogoutFuture != null) {
+      return _remoteLogoutFuture!;
+    }
+
+    _remoteLogoutKey = key;
+    final parsedId = int.tryParse(userId);
+    final request = _api
+        .postJson(
+          AppEndpoints.logout,
+          token: token,
+          body: {'userId': parsedId ?? userId},
+        )
+        .then<void>((_) {})
+        .catchError((Object error) {
+          debugPrint('Member logout request failed: ${error.runtimeType}');
+        });
+    _remoteLogoutFuture = request;
+    return request;
   }
 
   bool _isOldUser(Object? value) {

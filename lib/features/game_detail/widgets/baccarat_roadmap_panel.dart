@@ -16,45 +16,53 @@ import '../detail_status_notice.dart';
 const detailBeadColumns = 6;
 const detailBigColumns = 14;
 const detailDerivedColumns = 10;
-const detailTrialStampColor = Color(0xB3F0444B);
-const detailCompactBoardMarginOverBeadCell = detailBoardMarginOverBeadCell;
-const detailMainMarkerFlex = 34;
-const detailMainBigFlex = 66;
+const detailTrialStampColor = Color(0xA8E02028);
+
+/// Thin dark frame around the stats/legend strip (reference enclosed box).
+const detailRoadFooterBorderColor = Color(0xFF555555);
+const detailRoadFooterBorderWidth = 1.0;
 const detailBigResultColumns = 13;
-const detailMainBoardGapOverWidth = 0.008;
-const detailMainMarkerScale = 1.08;
+const detailMainBoardGapOverWidth = 0.006;
 
-double _detailBoardMarginOverCell(double width) =>
-    width < detailCompactWidthBreakpoint
-    ? detailCompactBoardMarginOverBeadCell
-    : detailBoardMarginOverBeadCell;
+/// Inner inset of the detail roadmap boards, in logical pixels.
+const detailRoadBoardMargin = 2.0;
+const detailDerivedBoardGap = 2.0;
+const detailMainMarkerScale = 1.0;
+const detailBeadMarkerScale = 1.0;
 
-RoadmapBoardSpacing _detailRoadmapSpacing(double width) => RoadmapBoardSpacing(
-  marginOverBeadCell: _detailBoardMarginOverCell(width),
-  boardGapOverBeadCell: detailBoardGapOverBeadCell,
-  sectionGapOverBeadCell: detailSectionGapOverBeadCell,
-);
+/// Detail road cells keep the reference height/width. Extra slot height is
+/// not used to stretch cells past this ratio.
+const detailMainMaxHeightOverWidth = detailRoadCellHeightOverWidth;
+
+/// Detail Page 3 only — do not change [RoadmapBoardSpacing.lobbyList].
+const detailListBoardMarginOverBeadCell = 0.04;
+const detailListBoardGapOverBeadCell = 0.01;
+const detailListSectionGapOverBeadCell = 0.02;
 
 /// Height reserved for the roadmap. Page 3 is the tallest once each road has
 /// an inner margin and a small gap.
 double detailRoadBoardHeight(double width) {
-  final marginOverCell = _detailBoardMarginOverCell(width);
-  final listPage = _detailRoadmapSpacing(width).height(width);
+  final listPage = const RoadmapBoardSpacing(
+    marginOverBeadCell: detailListBoardMarginOverBeadCell,
+    boardGapOverBeadCell: detailListBoardGapOverBeadCell,
+    sectionGapOverBeadCell: detailListSectionGapOverBeadCell,
+    beadCellHeightOverWidth: detailRoadCellHeightOverWidth,
+    fixedMargin: detailRoadBoardMargin,
+  ).height(width);
   final mainMetrics = _detailMainMetrics(width);
   final mainPage = math.max(
     mainMetrics.marker.cardHeight(6),
     mainMetrics.big.cardHeight(6),
   );
-  final derived = _DetailBoardMetrics.forRow(
-    width,
-    columns: detailDerivedColumns * 2,
-    boards: 2,
-    marginOverCell: marginOverCell,
-    gapOverCell: detailSectionGapOverBeadCell,
-    marginPerBoard: false,
-  );
+  final derivedAvailable =
+      width - detailRoadBoardMargin * 2 - detailDerivedBoardGap;
+  final derivedCell = derivedAvailable <= 0
+      ? 0.0
+      : derivedAvailable / (detailDerivedColumns * 2);
   final derivedPage =
-      derived.margin * 2 + derived.gridHeight(3) * 2 + derived.gap;
+      detailRoadBoardMargin * 2 +
+      detailDerivedBoardGap +
+      derivedCell * detailRoadCellHeightOverWidth * 3 * 2;
   var height = listPage;
   if (mainPage > height) height = mainPage;
   if (derivedPage > height) height = derivedPage;
@@ -63,36 +71,107 @@ double detailRoadBoardHeight(double width) {
 
 double detailRoadFooterHeight(double width) {
   final font = _footerFontSize(width);
-  final vertical = font * 0.18;
-  return font + vertical * 2 + 1;
+  // Matches live footer: vertical padding ×2 + full box border.
+  return font +
+      detailRoadFooterVerticalPadding(width) * 2 +
+      detailRoadFooterBorderWidth * 2;
 }
 
-double _footerFontSize(double width) =>
-    (_detailMainMetrics(width).marker.cell * 0.52).clamp(11.0, 20.0);
+double detailRoadFooterTotalHeight(double width) {
+  final font = _footerFontSize(width);
+  final pad = font * 0.18;
+  final footerGap = math.max(1.5, pad * 0.9);
+  final footerBottomGap = footerGap + (detailIsCompactWidth(width) ? 1.1 : 0.0);
+  return detailRoadFooterHeight(width) + footerGap + footerBottomGap;
+}
 
-_DetailMainMetrics _detailMainMetrics(double width) {
+/// Compact phones use a width-based footer size. The cell-derived size
+/// floors at 11 and leaves the reference footer shorter than the design box.
+double _footerFontSize(double width) {
+  final fromCell = (_detailMainMetrics(width).marker.cell * 0.52).clamp(
+    11.0,
+    20.0,
+  );
+  if (!detailIsCompactWidth(width)) return fromCell;
+  final fromWidth = (width * 0.0395).clamp(13.0, 17.0);
+  return math.max(fromCell, fromWidth).toDouble();
+}
+
+double detailRoadFooterVerticalPadding(double width) {
+  final font = _footerFontSize(width);
+  final factor = detailIsCompactWidth(width) ? 0.92 : 0.55;
+  return font * 0.18 * factor;
+}
+
+double _footerStatsFontSize(double width) =>
+    (_footerFontSize(width) * 0.9).clamp(11.0, 18.0);
+
+DetailStatusNoticeMetrics detailRoadStatusNoticeMetrics(double boardWidth) {
+  final font = _footerFontSize(boardWidth);
+  final pad = font * 0.18;
+  final compact = boardWidth < detailCompactWidthBreakpoint;
+  final fontSize = compact
+      ? (font * 1.7).clamp(16.0, 20.0).toDouble()
+      : (font * 1.7).clamp(18.0, 32.0).toDouble();
+  return DetailStatusNoticeMetrics(
+    width: boardWidth,
+    fontSize: fontSize,
+    horizontalPadding: compact ? 8.0 : pad * 1.5,
+    verticalPadding: compact ? font * 1.6 : font * 2.2,
+  );
+}
+
+/// Fits [detailRoadCellHeightOverWidth] into [maxHeight] without clipping.
+/// A taller slot keeps the reference ratio instead of stretching cells.
+double detailFittedRoadHeightOverWidth({
+  required double cell,
+  required int rows,
+  required double fixedHeight,
+  double? maxHeight,
+}) {
+  const target = detailRoadCellHeightOverWidth;
+  if (cell <= 0 ||
+      rows <= 0 ||
+      maxHeight == null ||
+      !maxHeight.isFinite ||
+      maxHeight <= 0) {
+    return target;
+  }
+  final targetHeight = fixedHeight + cell * target * rows;
+  if (maxHeight + 0.01 >= targetHeight) return target;
+  return ((maxHeight - fixedHeight) / (cell * rows))
+      .clamp(0.5, target)
+      .toDouble();
+}
+
+_DetailMainMetrics _detailMainMetrics(double width, {double? maxHeight}) {
   final gap = width * detailMainBoardGapOverWidth;
-  final available = math.max(0.0, width - gap);
-  final totalFlex = detailMainMarkerFlex + detailMainBigFlex;
-  final markerWidth = available * detailMainMarkerFlex / totalFlex;
-  final bigWidth = available * detailMainBigFlex / totalFlex;
-  final marginOverCell = _detailBoardMarginOverCell(width);
-  final marker = _DetailBoardMetrics.forBoard(
-    markerWidth,
-    columns: detailBeadColumns,
-    marginOverCell: marginOverCell,
-    heightOverWidth: detailRoadCellHeightOverWidth,
+  const margin = detailRoadBoardMargin;
+  // Shared pitch so bead (6) and big (14 incl. the explanation rail) share
+  // one row height. The rail stays; only the 赔率说明 text is omitted.
+  final units = detailBeadColumns + detailBigColumns;
+  final available = math.max(0.0, width - gap - margin * 4);
+  final cell = available <= 0 || units <= 0 ? 0.0 : available / units;
+  // Keep the reference ratio. Shrink only when the slot cannot fit the board.
+  final heightOverWidth = detailFittedRoadHeightOverWidth(
+    cell: cell,
+    rows: 6,
+    fixedHeight: margin * 2,
+    maxHeight: maxHeight,
   );
-  final big = _DetailBoardMetrics.forBoard(
-    bigWidth,
-    columns: detailBigColumns,
-    marginOverCell: marginOverCell,
-  );
-  return _DetailMainMetrics(
-    marker: marker,
-    big: big.copyWith(heightOverWidth: marker.cell / big.cell),
+  final marker = _DetailBoardMetrics(
+    cell: cell,
+    margin: margin,
     gap: gap,
+    heightOverWidth: heightOverWidth,
   );
+  final big = _DetailBoardMetrics(
+    cell: cell,
+    margin: margin,
+    gap: gap,
+    heightOverWidth: heightOverWidth,
+  );
+  return _DetailMainMetrics(marker: marker, big: big, gap: gap);
 }
 
 class BaccaratRoadmapPanel extends StatefulWidget {
@@ -205,7 +284,7 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
         widget.predictionValidity ??
         (widget.remainingSeconds > 0
             ? Duration(seconds: widget.remainingSeconds)
-            : const Duration(seconds: 5));
+            : const Duration(seconds: 2));
 
     _askPredictionTimer = Timer(validity, () {
       if (!mounted || _askGuess != sideKey) return;
@@ -295,159 +374,172 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
+          final mainMetrics = _detailMainMetrics(width);
           final font = _footerFontSize(width);
-          final compact = width < detailCompactWidthBreakpoint;
-          final statusFontSize = compact
-              ? (font * 1.7).clamp(16.0, 20.0).toDouble()
-              : (font * 1.7).clamp(18.0, 32.0).toDouble();
-          final statusVerticalPadding = compact ? font * 1.6 : font * 2.2;
           final pad = font * 0.18;
+          final verticalPad = detailRoadFooterVerticalPadding(width);
+          final statsFont = _footerStatsFontSize(width);
+          final statsInset = RoadmapBoardSpacing.lobbyList.beadCellWidth(width);
+          final legendRightInset = math.max(
+            0.0,
+            mainMetrics.big.cell + mainMetrics.big.margin - 1 - pad * 2,
+          );
+          final statsMaxWidth = math.max(
+            0.0,
+            (width - 2 - pad * 4 - statsInset) * 0.62,
+          );
+          final statistics = <Widget>[
+            _CountLabel(
+              label: longhu ? '龙' : '庄',
+              count: banker,
+              color: _bankerRed,
+              fontSize: statsFont,
+            ),
+            _CountLabel(
+              label: longhu ? '虎' : '闲',
+              count: player,
+              color: _playerBlue,
+              fontSize: statsFont,
+            ),
+            _CountLabel(
+              label: '和',
+              count: tie,
+              color: _tieGreen,
+              fontSize: statsFont,
+            ),
+            if (!longhu) ...[
+              _CountLabel(
+                label: '庄对',
+                count: bankerPair,
+                color: _bankerRed,
+                fontSize: statsFont,
+              ),
+              _CountLabel(
+                label: '闲对',
+                count: playerPair,
+                color: _playerBlue,
+                fontSize: statsFont,
+              ),
+            ],
+          ];
           final statusText = widget.statusText;
           final statusBand = statusText == null || statusText.isEmpty
               ? null
-              : DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      stops: [0.0, 0.22, 0.50, 0.78, 1.0],
-                      colors: [
-                        Color(0x26262626),
-                        Color(0x991E1E1E),
-                        Color(0xB31A1A1A),
-                        Color(0x991E1E1E),
-                        Color(0x26262626),
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        vertical: statusVerticalPadding,
-                      ),
-                      child: Text(
-                        statusText,
-                        textAlign: TextAlign.center,
-                        softWrap: true,
-                        style: TextStyle(
-                          color: detailStatusPhraseInk(statusText),
-                          fontSize: statusFontSize,
-                          fontWeight: FontWeight.w700,
-                          height: 1.1,
-                        ),
-                      ),
-                    ),
-                  ),
+              : DetailStatusNoticeBand(
+                  text: statusText,
+                  metrics: detailRoadStatusNoticeMetrics(width),
                 );
-          return Column(
+          final bounded = constraints.maxHeight.isFinite;
+          // Tight gutters so the boxed stats rail sits just under the grids.
+          final footerGap = math.max(1.5, pad * 0.9);
+          // Reference box sits about 3px higher than a symmetric gutter.
+          final footerBottomGap =
+              footerGap + (detailIsCompactWidth(width) ? 1.1 : 0.0);
+          final footerBlock = Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Stack(
-                children: [
-                  grid,
-                  if (statusBand != null)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: compact ? 8 : pad * 1.5,
-                              ),
-                              child: statusBand,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
+              SizedBox(
+                key: const ValueKey('roadmap-footer-top-gap'),
+                height: footerGap,
               ),
               Container(
                 key: const ValueKey('roadmap-statistics-footer'),
                 width: double.infinity,
-                padding: EdgeInsets.fromLTRB(pad * 2, pad, pad * 2, pad),
-                decoration: const BoxDecoration(
+                padding: EdgeInsets.fromLTRB(
+                  pad * 1.35,
+                  verticalPad,
+                  pad * 1.35,
+                  verticalPad,
+                ),
+                decoration: BoxDecoration(
                   color: Colors.white,
-                  border: Border(top: BorderSide(color: listRoadLineColor)),
+                  border: Border.all(
+                    color: detailRoadFooterBorderColor,
+                    width: detailRoadFooterBorderWidth,
+                  ),
                 ),
                 child: Row(
                   children: [
-                    Expanded(
-                      flex: 62,
+                    SizedBox(width: statsInset),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: statsMaxWidth),
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Row(
-                          children: [
-                            _CountLabel(
-                              label: longhu ? '龙' : '庄',
-                              count: banker,
-                              color: _bankerRed,
-                              fontSize: font,
-                            ),
-                            _CountLabel(
-                              label: longhu ? '虎' : '闲',
-                              count: player,
-                              color: _playerBlue,
-                              fontSize: font,
-                            ),
-                            _CountLabel(
-                              label: '和',
-                              count: tie,
-                              color: _tieGreen,
-                              fontSize: font,
-                            ),
-                            if (!longhu) ...[
-                              _CountLabel(
-                                label: '庄对',
-                                count: bankerPair,
-                                color: _bankerRed,
-                                fontSize: font,
-                              ),
-                              _CountLabel(
-                                label: '闲对',
-                                count: playerPair,
-                                color: _playerBlue,
-                                fontSize: font,
-                              ),
-                            ],
-                          ],
+                          key: const ValueKey('roadmap-statistics-group'),
+                          mainAxisSize: MainAxisSize.min,
+                          children: statistics,
                         ),
                       ),
                     ),
                     Expanded(
-                      flex: 38,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
+                      child: Align(
                         alignment: Alignment.centerRight,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _AskRoadLabel(
-                              label: longhu ? '龙问路' : '庄问路',
-                              color: _bankerRed,
-                              fontSize: font,
-                              preview: bankerAsk,
-                              onTap: () => _selectAskPrediction(bankerSide),
+                        child: Padding(
+                          padding: EdgeInsets.only(right: legendRightInset),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: Row(
+                              key: const ValueKey('roadmap-ask-legend-group'),
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _AskRoadLabel(
+                                  label: longhu ? '龙问路' : '庄问路',
+                                  color: _bankerRed,
+                                  fontSize: font,
+                                  preview: bankerAsk,
+                                  onTap: () => _selectAskPrediction(bankerSide),
+                                ),
+                                SizedBox(width: font * 0.7),
+                                _AskRoadLabel(
+                                  label: longhu ? '虎问路' : '闲问路',
+                                  color: _playerBlue,
+                                  fontSize: font,
+                                  preview: playerAsk,
+                                  onTap: () => _selectAskPrediction(playerSide),
+                                ),
+                              ],
                             ),
-                            SizedBox(width: font * 0.7),
-                            _AskRoadLabel(
-                              label: longhu ? '虎问路' : '闲问路',
-                              color: _playerBlue,
-                              fontSize: font,
-                              preview: playerAsk,
-                              onTap: () => _selectAskPrediction(playerSide),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
+              SizedBox(
+                key: const ValueKey('roadmap-footer-bottom-gap'),
+                height: footerBottomGap,
+              ),
+            ],
+          );
+          final board = Stack(
+            fit: StackFit.expand,
+            children: [
+              grid,
+              if (statusBand != null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [statusBand],
+                    ),
+                  ),
+                ),
+            ],
+          );
+          if (!bounded) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [grid, footerBlock],
+            );
+          }
+          return Column(
+            children: [
+              Expanded(child: board),
+              footerBlock,
             ],
           );
         },
@@ -482,33 +574,32 @@ class _RoadmapGrid extends StatelessWidget {
     final stampWidget = stamp == null || stamp!.isEmpty
         ? null
         : _RoadStamp(stamp: stamp!, color: stampColor);
+    // Page 3 (list) stamps the right stack only via RoadmapBoard.trailingOverlay.
     final pageContent = switch (page) {
       0 => _ListStylePage(
         markerRoad: markerRoad,
         bigRoad: bigRoad,
         derivedRoads: derivedRoads,
         guessPulse: guessPulse,
+        stamp: stampWidget,
       ),
       1 => _TitledMainPage(
         markerRoad: markerRoad,
         bigRoad: bigRoad,
         guessPulse: guessPulse,
+        stamp: stampWidget,
       ),
-      _ => _DerivedPage(roads: derivedRoads, guessPulse: guessPulse),
+      _ => _DerivedPage(
+        roads: derivedRoads,
+        guessPulse: guessPulse,
+        stamp: stampWidget,
+      ),
     };
     return GestureDetector(
       key: const ValueKey('roadmap-page'),
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Stack(
-        children: [
-          pageContent,
-          if (stampWidget != null)
-            Positioned.fill(
-              child: IgnorePointer(child: Center(child: stampWidget)),
-            ),
-        ],
-      ),
+      child: pageContent,
     );
   }
 }
@@ -519,26 +610,66 @@ class _ListStylePage extends StatelessWidget {
     required this.bigRoad,
     required this.derivedRoads,
     required this.guessPulse,
+    this.stamp,
   });
 
   final _Road markerRoad;
   final _Road bigRoad;
   final List<_Road> derivedRoads;
   final double guessPulse;
+  final Widget? stamp;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        return RoadmapBoard(
+        // Keep the reference ratio. Lobby list metrics stay untouched
+        // (RoadmapBoardSpacing.lobbyList).
+        final probe = const RoadmapBoardSpacing(
+          marginOverBeadCell: detailListBoardMarginOverBeadCell,
+          boardGapOverBeadCell: detailListBoardGapOverBeadCell,
+          sectionGapOverBeadCell: detailListSectionGapOverBeadCell,
+          beadCellHeightOverWidth: detailRoadCellHeightOverWidth,
+          fixedMargin: detailRoadBoardMargin,
+        );
+        final bead = probe.beadCellWidth(constraints.maxWidth);
+        final margin = probe.margin(bead);
+        final heightOverWidth = detailFittedRoadHeightOverWidth(
+          cell: bead,
+          rows: beadPlateRows,
+          fixedHeight: margin * 2,
+          maxHeight: constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : null,
+        );
+        final spacing = RoadmapBoardSpacing(
+          marginOverBeadCell: detailListBoardMarginOverBeadCell,
+          boardGapOverBeadCell: detailListBoardGapOverBeadCell,
+          sectionGapOverBeadCell: detailListSectionGapOverBeadCell,
+          beadCellHeightOverWidth: heightOverWidth,
+          fixedMargin: detailRoadBoardMargin,
+        );
+        final board = RoadmapBoard(
           markerRoad: markerRoad.grid,
           bigRoad: bigRoad.grid,
           bigEyeRoad: derivedRoads[0].grid,
           cockroachRoad: derivedRoads[1].grid,
           smallRoad: derivedRoads[2].grid,
           secondBigRoad: derivedRoads[3].grid,
-          spacing: _detailRoadmapSpacing(constraints.maxWidth),
+          spacing: spacing,
           guessPulse: guessPulse,
+          gridLineWidth: 0.7,
+          ovalMarkers: true,
+          trailingOverlay: stamp == null
+              ? null
+              : IgnorePointer(child: Center(child: stamp)),
+        );
+        if (!constraints.maxHeight.isFinite) return board;
+        // Same as Page 1: pin to top so grids sit under the chip row.
+        return SizedBox(
+          height: constraints.maxHeight,
+          width: constraints.maxWidth,
+          child: Align(alignment: Alignment.topCenter, child: board),
         );
       },
     );
@@ -550,57 +681,94 @@ class _TitledMainPage extends StatelessWidget {
     required this.markerRoad,
     required this.bigRoad,
     required this.guessPulse,
+    this.stamp,
   });
 
   final _Road markerRoad;
   final _Road bigRoad;
   final double guessPulse;
+  final Widget? stamp;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final metrics = _detailMainMetrics(constraints.maxWidth);
+        final metrics = _detailMainMetrics(
+          constraints.maxWidth,
+          maxHeight: constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : null,
+        );
         final titleSize =
-            (math.min(metrics.marker.cell, metrics.big.cell) * 1.25).clamp(
-              12.0,
-              28.0,
+            (math.min(metrics.marker.cell, metrics.big.cell) * 1.22).clamp(
+              13.0,
+              30.0,
             );
         final height = math.max(
           metrics.marker.cardHeight(6),
           metrics.big.cardHeight(6),
         );
+        final markerWidth = metrics.marker.boardWidth(detailBeadColumns);
+        final bigWidth = metrics.big.boardWidth(detailBigColumns);
+        final row = Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              width: markerWidth,
+              child: _RoadCard(
+                key: const ValueKey('marker-road'),
+                road: markerRoad,
+                titleSize: titleSize,
+                margin: metrics.marker.margin,
+                heightOverWidth: metrics.marker.heightOverWidth,
+                markerScale: detailBeadMarkerScale,
+                guessPulse: guessPulse,
+              ),
+            ),
+            SizedBox(width: metrics.gap),
+            SizedBox(
+              width: bigWidth,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _BigRoadCard(
+                    key: const ValueKey('big-road'),
+                    road: bigRoad,
+                    titleSize: titleSize,
+                    margin: metrics.big.margin,
+                    heightOverWidth: metrics.big.heightOverWidth,
+                    markerScale: detailMainMarkerScale,
+                    guessPulse: guessPulse,
+                  ),
+                  if (stamp != null)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Align(
+                          // Slightly above geometric center — matches reference.
+                          alignment: const Alignment(0, -0.08),
+                          child: stamp,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+        if (!constraints.maxHeight.isFinite) {
+          return SizedBox(height: height, child: row);
+        }
+        // Pin boards under the chip row (top). Residual letterbox stays above
+        // the footer strip — not as a white band between chips and grids.
         return SizedBox(
-          height: height,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                flex: detailMainMarkerFlex,
-                child: _RoadCard(
-                  key: const ValueKey('marker-road'),
-                  road: markerRoad,
-                  titleSize: titleSize,
-                  margin: metrics.marker.margin,
-                  heightOverWidth: metrics.marker.heightOverWidth,
-                  markerScale: detailMainMarkerScale,
-                  guessPulse: guessPulse,
-                ),
-              ),
-              SizedBox(width: metrics.gap),
-              Expanded(
-                flex: detailMainBigFlex,
-                child: _BigRoadCard(
-                  key: const ValueKey('big-road'),
-                  road: bigRoad,
-                  titleSize: titleSize,
-                  margin: metrics.big.margin,
-                  heightOverWidth: metrics.big.heightOverWidth,
-                  markerScale: detailMainMarkerScale,
-                  guessPulse: guessPulse,
-                ),
-              ),
-            ],
+          height: math.max(height, constraints.maxHeight),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              height: height,
+              width: constraints.maxWidth,
+              child: row,
+            ),
           ),
         );
       },
@@ -652,9 +820,10 @@ class _BigRoadCard extends StatelessWidget {
                         heightOverWidth: heightOverWidth,
                         boardColor: listRoadBoardColor,
                         gridLineColor: listRoadLineColor,
-                        gridLineWidth: 1,
+                        gridLineWidth: 0.75,
                         referenceMarkers: true,
                         markerScale: markerScale,
+                        ovalMarkers: true,
                         guessPulse: guessPulse,
                       ),
                       RoadmapTitleWatermark(label: road.title, size: titleSize),
@@ -663,21 +832,9 @@ class _BigRoadCard extends StatelessWidget {
                 ),
                 SizedBox(
                   width: explanationWidth,
-                  child: ColoredBox(
+                  child: const ColoredBox(
                     key: ValueKey('roadmap-explanation-rail'),
                     color: listRoadBoardColor,
-                    child: Center(
-                      child: Text(
-                        '路\n单\n说\n明',
-                        textAlign: TextAlign.start,
-                        style: TextStyle(
-                          color: const Color(0xFF245ED0),
-                          fontSize: (explanationWidth * 0.28).clamp(8.0, 11.0),
-                          fontWeight: FontWeight.w500,
-                          height: 1.1,
-                        ),
-                      ),
-                    ),
                   ),
                 ),
               ],
@@ -690,53 +847,98 @@ class _BigRoadCard extends StatelessWidget {
 }
 
 class _DerivedPage extends StatelessWidget {
-  const _DerivedPage({required this.roads, required this.guessPulse});
+  const _DerivedPage({
+    required this.roads,
+    required this.guessPulse,
+    this.stamp,
+  });
 
   final List<_Road> roads;
   final double guessPulse;
+  final Widget? stamp;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final metrics = _DetailBoardMetrics.forRow(
-          constraints.maxWidth,
-          columns: detailDerivedColumns * 2,
-          boards: 2,
-          marginOverCell: _detailBoardMarginOverCell(constraints.maxWidth),
-          gapOverCell: detailSectionGapOverBeadCell,
-          marginPerBoard: false,
+        const gap = detailDerivedBoardGap;
+        final derivedColumns = detailDerivedColumns * 2;
+        final availableWidth =
+            constraints.maxWidth - detailRoadBoardMargin * 2 - gap;
+        final derivedCell = availableWidth <= 0
+            ? 0.0
+            : availableWidth / derivedColumns;
+        final metrics = _DetailBoardMetrics(
+          cell: derivedCell,
+          margin: detailRoadBoardMargin,
+          gap: gap,
         );
-        final titleSize = (metrics.cell * listRoadCellHeightOverWidth * 0.9)
-            .clamp(11.0, 22.0);
-        final cardWidth = metrics.cell * detailDerivedColumns;
-        return Padding(
+        final titleSize = (metrics.cell * 0.95).clamp(11.0, 22.0);
+        // Derived cells use the same reference ratio as the main roads.
+        // Half-cells then read as about 27×32 on the 1080-wide reference.
+        final heightOverWidth = detailFittedRoadHeightOverWidth(
+          cell: metrics.cell,
+          rows: 6,
+          fixedHeight: metrics.margin * 2 + metrics.gap,
+          maxHeight: constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : null,
+        );
+        final rowHeight = metrics.cell * heightOverWidth * 3;
+        final contentHeight = metrics.margin * 2 + metrics.gap + rowHeight * 2;
+        final grid = Padding(
           padding: EdgeInsets.all(metrics.margin),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var index = 0; index < roads.length; index += 2) ...[
-                if (index > 0) SizedBox(height: metrics.gap),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final road in roads.skip(index).take(2)) ...[
-                      if (road != roads[index]) SizedBox(width: metrics.gap),
-                      SizedBox(
-                        width: cardWidth,
-                        child: _RoadCard(
-                          key: ValueKey('road-${road.grid.type.name}'),
-                          road: road,
-                          titleSize: titleSize,
-                          subcellGrid: true,
-                          guessPulse: guessPulse,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+          child: SizedBox(
+            height: contentHeight - metrics.margin * 2,
+            child: Column(
+              children: [
+                for (var index = 0; index < roads.length; index += 2) ...[
+                  if (index > 0) SizedBox(height: metrics.gap),
+                  SizedBox(
+                    height: rowHeight,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final road in roads.skip(index).take(2)) ...[
+                          if (road != roads[index])
+                            SizedBox(width: metrics.gap),
+                          Expanded(
+                            child: _RoadCard(
+                              key: ValueKey('road-${road.grid.type.name}'),
+                              road: road,
+                              titleSize: titleSize,
+                              subcellGrid: true,
+                              heightOverWidth: heightOverWidth,
+                              guessPulse: guessPulse,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
+          ),
+        );
+        final stack = Stack(
+          fit: StackFit.expand,
+          children: [
+            grid,
+            if (stamp != null)
+              Positioned.fill(
+                child: IgnorePointer(child: Center(child: stamp)),
+              ),
+          ],
+        );
+        if (!constraints.maxHeight.isFinite) {
+          return SizedBox(height: contentHeight, child: stack);
+        }
+        return SizedBox(
+          height: math.max(contentHeight, constraints.maxHeight),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(height: contentHeight, child: stack),
           ),
         );
       },
@@ -757,13 +959,20 @@ class _RoadStamp extends StatelessWidget {
         final height = constraints.maxHeight.isFinite
             ? constraints.maxHeight
             : 96.0;
-        final fontSize = (height * 0.22).clamp(24.0, 90.0).toDouble();
-        final borderWidth = (fontSize * 0.055).clamp(1.5, 3.0).toDouble();
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : height * 1.4;
+        final fontSize = (math.min(
+          height * 0.20,
+          width * 0.155,
+        )).clamp(20.0, 68.0).toDouble();
+        final borderWidth = (fontSize * 0.055).clamp(1.2, 2.6).toDouble();
         return Transform.rotate(
-          angle: -0.32,
+          // ≈ −20° — reference stamp slant on Big Road.
+          angle: -0.35,
           child: Container(
             padding: EdgeInsets.symmetric(
-              horizontal: fontSize * 0.43,
+              horizontal: fontSize * 0.38,
               vertical: fontSize * 0.10,
             ),
             decoration: BoxDecoration(
@@ -774,9 +983,9 @@ class _RoadStamp extends StatelessWidget {
               style: TextStyle(
                 color: color,
                 fontSize: fontSize,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
                 height: 1,
-                letterSpacing: fontSize * 0.02,
+                letterSpacing: fontSize * 0.06,
               ),
             ),
           ),
@@ -817,22 +1026,6 @@ class _DetailBoardMetrics {
         gap: gap,
         heightOverWidth: heightOverWidth ?? this.heightOverWidth,
       );
-
-  static _DetailBoardMetrics forBoard(
-    double width, {
-    required int columns,
-    double marginOverCell = detailBoardMarginOverBeadCell,
-    double heightOverWidth = listRoadCellHeightOverWidth,
-  }) {
-    final units = columns + marginOverCell * 2;
-    final cell = width <= 0 || units <= 0 ? 0.0 : width / units;
-    return _DetailBoardMetrics(
-      cell: cell,
-      margin: cell * marginOverCell,
-      gap: 0,
-      heightOverWidth: heightOverWidth,
-    );
-  }
 
   static _DetailBoardMetrics forRow(
     double width, {
@@ -896,6 +1089,10 @@ class _RoadCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fineCells = subcellGrid && road.grid.type == RoadmapType.secondBig;
+    final reserveTrailing =
+        subcellGrid &&
+        (road.grid.type == RoadmapType.cockroach ||
+            road.grid.type == RoadmapType.secondBig);
     return Semantics(
       label: road.title,
       child: Padding(
@@ -913,13 +1110,21 @@ class _RoadCard extends StatelessWidget {
               heightOverWidth: heightOverWidth,
               boardColor: listRoadBoardColor,
               gridLineColor: listRoadLineColor,
-              gridLineWidth: 1,
+              gridLineWidth: subcellGrid ? 0.65 : 0.85,
               referenceMarkers: true,
               markerScale: markerScale,
+              ovalMarkers: true,
               subcellGrid: subcellGrid && !fineCells,
+              reservedTrailingColumns: reserveTrailing ? 1 : 0,
               guessPulse: guessPulse,
             ),
-            RoadmapTitleWatermark(label: road.title, size: titleSize),
+            RoadmapTitleWatermark(
+              label: road.title,
+              size: titleSize,
+              color: subcellGrid ? const Color(0xFF7D7D7D) : null,
+              fontWeight: subcellGrid ? FontWeight.w400 : null,
+              letterSpacing: subcellGrid ? titleSize * 0.52 : null,
+            ),
           ],
         ),
       ),
@@ -943,17 +1148,17 @@ class _CountLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(right: fontSize * 0.36),
+      padding: EdgeInsets.only(right: fontSize * 0.2),
       child: Text.rich(
         TextSpan(
           style: TextStyle(
             fontSize: fontSize,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w400,
             height: 1,
           ),
           children: [
             TextSpan(
-              text: '$label:',
+              text: '$label: ',
               style: TextStyle(color: color),
             ),
             TextSpan(
@@ -1124,7 +1329,7 @@ class _AskSlash extends StatelessWidget {
       height: size,
       child: Center(
         child: Transform.rotate(
-          angle: math.pi / 4,
+          angle: -math.pi / 4,
           child: DecoratedBox(
             decoration: BoxDecoration(color: color),
             child: SizedBox(

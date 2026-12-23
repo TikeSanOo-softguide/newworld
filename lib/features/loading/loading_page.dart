@@ -65,6 +65,7 @@ class _LoadingPageState extends ConsumerState<LoadingPage> {
         .startSession(
           token: token ?? '',
           memberUserId: int.tryParse(userId ?? ''),
+          diagnosticSource: 'loading_page_restoration',
         );
     final oldUser = await secure.getOldUserFlag();
     if (!mounted) return;

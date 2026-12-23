@@ -2,8 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/network/network_connectivity.dart';
+import '../../core/network/network_status_layer.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/secure_storage.dart';
 import '../lobby/lobby_repository.dart';
@@ -29,11 +32,13 @@ class _AuthenticatedSessionHostState
     extends ConsumerState<AuthenticatedSessionHost>
     with WidgetsBindingObserver {
   late final LobbySocketService _socket;
+  late ProviderContainer _container;
   StreamSubscription<LobbySocketStatus>? _statusSubscription;
   StreamSubscription<MemberForceLogout>? _forceLogoutSubscription;
   Future<void>? _logoutInFlight;
   int _socketSyncGeneration = 0;
   bool _backgrounded = false;
+  bool _networkRecoveryPending = false;
   bool _checkingSocketAuthentication = false;
   bool _logoutProcessing = false;
 
@@ -41,10 +46,17 @@ class _AuthenticatedSessionHostState
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _socket = ref.read(lobbySocketServiceProvider);
+    _container = ProviderScope.containerOf(context, listen: false);
+    _socket = _container.read(lobbySocketServiceProvider);
     _statusSubscription = _socket.statuses.listen(_onSocketStatus);
     _forceLogoutSubscription = _socket.forceLogouts.listen(_onForceLogout);
     unawaited(_syncSocket());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _container = ProviderScope.containerOf(context, listen: false);
   }
 
   @override
@@ -57,13 +69,20 @@ class _AuthenticatedSessionHostState
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       if (!_backgrounded) {
         _backgrounded = true;
         _socketSyncGeneration++;
-        _socket.disconnect(resetSession: false);
+        _socket.disconnect(
+          resetSession: false,
+          diagnosticReason: 'app_backgrounded',
+          diagnosticSessionActive: _container
+              .read(noBetAutoLogoutWatcherProvider)
+              .sessionActive,
+        );
       }
     } else if (state == AppLifecycleState.resumed) {
       _backgrounded = false;
@@ -74,24 +93,70 @@ class _AuthenticatedSessionHostState
   @override
   Widget build(BuildContext context) {
     final watcherState = ref.watch(noBetAutoLogoutWatcherProvider);
+    final connectivity = ref.watch(networkConnectivityProvider);
+    final router = ref.read(appRouterProvider);
     ref.listen(noBetAutoLogoutWatcherProvider, (previous, next) {
       if (previous?.sessionActive != next.sessionActive ||
           previous?.activeDeskId != next.activeDeskId) {
         unawaited(_syncSocket());
       }
     });
+    ref.listen(networkConnectivityProvider, (previous, next) {
+      if (next.isOffline) {
+        _networkRecoveryPending = true;
+        _socketSyncGeneration++;
+        _socket.suspendForNetwork();
+      } else if (next.isOnline && previous?.isOnline != true) {
+        if (ref.read(noBetAutoLogoutWatcherProvider).logoutPending) {
+          unawaited(_confirmPendingNoBetLogout());
+        } else {
+          unawaited(_syncSocket());
+        }
+      }
+    });
+
+    final showOfflineOverlay = connectivity.isOffline;
+    final showPendingOverlay = watcherState.logoutPending;
 
     return BackButtonListener(
       onBackButtonPressed: _handleBackButton,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          widget.child,
-          if (watcherState.dialogRequested || _logoutProcessing)
-            Positioned.fill(
-              child: NoBetAutoLogoutDialog(onConfirm: _confirmNoBetLogout),
-            ),
-        ],
+      child: ListenableBuilder(
+        listenable: router.routerDelegate,
+        builder: (context, _) {
+          final currentPath = _currentRoutePath(context);
+          final isDetailRoute = currentPath.startsWith(
+            '${AppRoutes.baccaratDetail}/',
+          );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              widget.child,
+              if (showOfflineOverlay && !showPendingOverlay)
+                NetworkOfflineOverlay(showBanner: !isDetailRoute),
+              if (showPendingOverlay)
+                NoBetOfflinePendingOverlay(
+                  onConfirm: _confirmNoBetLogout,
+                  showNetworkMessage: showOfflineOverlay,
+                ),
+              if (watcherState.dialogRequested &&
+                  !watcherState.logoutPending &&
+                  !watcherState.logoutStarted)
+                Positioned.fill(
+                  child: NoBetAutoLogoutDialog(
+                    onConfirm: _confirmNoBetLogout,
+                    onAutoConfirm: _autoConfirmNoBetLogout,
+                  ),
+                ),
+              if (_logoutProcessing)
+                const Positioned.fill(
+                  child: ColoredBox(
+                    color: Color(0x66000000),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -115,6 +180,18 @@ class _AuthenticatedSessionHostState
     }
   }
 
+  Future<void> _autoConfirmNoBetLogout() async {
+    if (ref.read(networkConnectivityProvider).isOnline) {
+      await _confirmNoBetLogout();
+      return;
+    }
+    ref.read(noBetAutoLogoutWatcherProvider.notifier).markLogoutPending();
+  }
+
+  Future<void> _confirmPendingNoBetLogout() async {
+    await _confirmNoBetLogout();
+  }
+
   Future<void> _endSession() {
     final current = _logoutInFlight;
     if (current != null) return current;
@@ -128,7 +205,7 @@ class _AuthenticatedSessionHostState
 
   Future<void> _performSessionLogout() async {
     try {
-      await ref.read(authServiceProvider).logout();
+      await ref.read(authServiceProvider).logout(waitForRemote: false);
     } catch (error) {
       debugPrint('Authenticated session logout failed: ${error.runtimeType}');
     } finally {
@@ -138,16 +215,24 @@ class _AuthenticatedSessionHostState
 
   Future<void> _syncSocket() async {
     final generation = ++_socketSyncGeneration;
-    final state = ref.read(noBetAutoLogoutWatcherProvider);
+    final state = _container.read(noBetAutoLogoutWatcherProvider);
     if (!state.sessionActive) {
-      _socket.disconnect();
+      _socket.disconnect(
+        diagnosticReason: 'authenticated_session_inactive',
+        diagnosticSessionActive: false,
+      );
+      return;
+    }
+    if (_container.read(networkConnectivityProvider).isOffline) {
+      _networkRecoveryPending = true;
+      _socket.suspendForNetwork();
       return;
     }
     if (_backgrounded) return;
 
     String? token;
     try {
-      token = await ref.read(secureStorageProvider).getAuthToken();
+      token = await _container.read(secureStorageProvider).getAuthToken();
     } catch (error) {
       debugPrint(
         'Authenticated socket could not read session token: '
@@ -158,7 +243,7 @@ class _AuthenticatedSessionHostState
 
     if (!mounted ||
         generation != _socketSyncGeneration ||
-        !ref.read(noBetAutoLogoutWatcherProvider).sessionActive) {
+        !_container.read(noBetAutoLogoutWatcherProvider).sessionActive) {
       return;
     }
     if (token == null || token.isEmpty) {
@@ -166,12 +251,61 @@ class _AuthenticatedSessionHostState
       return;
     }
 
-    final activeDeskId = ref.read(noBetAutoLogoutWatcherProvider).activeDeskId;
+    final activeDeskId = _container
+        .read(noBetAutoLogoutWatcherProvider)
+        .activeDeskId;
     final deskIds = supportedLobbyDeskIds(
-      ref.read(lobbyPreloadProvider),
+      _container.read(lobbyPreloadProvider),
       activeDeskId: activeDeskId,
     );
-    _socket.connect(token: token, deskIds: deskIds);
+    if (_networkRecoveryPending) {
+      final restored = await _restoreRoomMembership(token, activeDeskId);
+      if (!mounted || generation != _socketSyncGeneration) return;
+      _networkRecoveryPending = !restored;
+    }
+    _socket.resumeAfterNetwork(
+      token: token,
+      deskIds: deskIds,
+      diagnosticCaller: 'authenticated_session_host',
+      diagnosticSessionActive: state.sessionActive,
+    );
+  }
+
+  String _currentRoutePath([BuildContext? context]) {
+    if (context != null) {
+      final statePath = GoRouterState.of(context).uri.path;
+      if (statePath.isNotEmpty) return statePath;
+    }
+    final router = ref.read(appRouterProvider);
+    final configPath = router.routerDelegate.currentConfiguration.uri.path;
+    if (configPath.isNotEmpty) return configPath;
+    return router.routeInformationProvider.value.uri.path;
+  }
+
+  Future<bool> _restoreRoomMembership(String token, int? activeDeskId) async {
+    final path = _currentRoutePath();
+    if (path != AppRoutes.lobby &&
+        !path.startsWith('${AppRoutes.baccaratDetail}/')) {
+      return true;
+    }
+
+    try {
+      final csrf = await ref.read(secureStorageProvider).getCsrfToken();
+      await ref
+          .read(lobbyRepositoryProvider)
+          .updateRoom(
+            token: token,
+            csrfToken: csrf,
+            room: activeDeskId?.toString() ?? 'home',
+          );
+      return true;
+    } catch (error) {
+      debugPrint(
+        'Could not restore member room after connectivity recovery: '
+        '${error.runtimeType}',
+      );
+      return false;
+    }
   }
 
   void _onSocketStatus(LobbySocketStatus status) {
@@ -180,12 +314,7 @@ class _AuthenticatedSessionHostState
   }
 
   bool _hasPageAuthHandler() {
-    final path = ref
-        .read(appRouterProvider)
-        .routeInformationProvider
-        .value
-        .uri
-        .path;
+    final path = _currentRoutePath();
     return path == AppRoutes.lobby ||
         path.startsWith('${AppRoutes.baccaratDetail}/');
   }

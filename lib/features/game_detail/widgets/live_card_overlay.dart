@@ -22,8 +22,9 @@ const cardFaceAspect = 321 / 256;
 
 /// Live cards drawn on the betting board. It only paints [snapshot].
 ///
-/// Sizes are fractions of the board, taken from the 1800-wide frames where
-/// the board is about 1756 px wide and a vertical card is 256×321.
+/// Cards live in a bounded lower tray so they never spill into the pair /
+/// lucky-6 header row. Each side (闲 / 庄) keeps its own column; a 3rd card
+/// stays with that column as a landscape card above the pair.
 class LiveCardOverlay extends StatelessWidget {
   const LiveCardOverlay({
     super.key,
@@ -68,16 +69,56 @@ class LiveCardOverlay extends StatelessWidget {
   }
 
   Widget _baccarat(DeskCardSnapshot hand, double width, double height) {
-    final cardWidth = math.min(width * 0.1458, height / 2.75);
-    final cardHeight = cardWidth * cardFaceAspect;
-    final gap = width * 0.0211;
+    // Bottom pair size/position is permanent: always fills the 闲/庄 section
+    // (lower 50% of the board), whether or not a 3rd card exists.
+    // 3rd card sits in the upper section (top: 0) and never changes that.
+    const bottomInset = 2.5;
+    const topInset = 0.0;
+    const textGap = 5.0;
+    final sectionHeight = height * 0.5;
+
+    final trayPadX = width * 0.04;
+    final centerGap = width * 0.06;
+    final columnWidth =
+        math.max(1.0, (width - trayPadX * 2 - centerGap) / 2);
+    var gap = width * 0.018;
+
+    // Permanent bottom-pair metrics from the 闲/庄 section only.
+    final cardHeight = math.max(1.0, sectionHeight - bottomInset);
+    var cardWidth = cardHeight / cardFaceAspect;
+    if (cardWidth * 2 + gap > columnWidth) {
+      cardWidth = math.max(1.0, (columnWidth - gap) / 2);
+      gap = math.min(gap, math.max(0.0, columnWidth - cardWidth * 2));
+    }
+    final tag = cardWidth * 0.289;
+    final tagHeight = tag * 0.89;
+
+    // 3rd card uses the same face size when it fits; otherwise shrink only the
+    // 3rd card so the bottom pair stays unchanged.
+    var thirdWidth = cardWidth;
+    var thirdHeight = cardHeight;
+    var thirdSpan = thirdWidth;
+    final badgeBottom = bottomInset + cardHeight + textGap;
+    final badgeTopFromTop = height - badgeBottom - tagHeight;
+    final maxThirdSpan = math.max(1.0, badgeTopFromTop - textGap - topInset);
+    if (thirdSpan > maxThirdSpan) {
+      final scale = maxThirdSpan / thirdSpan;
+      thirdWidth *= scale;
+      thirdHeight *= scale;
+      thirdSpan = thirdWidth;
+    }
+
     final pairWidth = cardWidth * 2 + gap;
-    // 240 px inset from each board edge on the 1756 px board.
-    final inset = width * 0.1367;
-    final playerLeft = inset;
-    final bankerLeft = width - inset - pairWidth;
-    final pairBottom = math.max(1.0, height * 0.012);
+    final playerLeft =
+        trayPadX + math.max(0.0, (columnWidth - pairWidth) / 2);
+    final bankerLeft = trayPadX +
+        columnWidth +
+        centerGap +
+        math.max(0.0, (columnWidth - pairWidth) / 2);
+
     return Stack(
+      key: const ValueKey('baccarat-card-tray'),
+      clipBehavior: Clip.none,
       children: [
         _pair(
           hand: hand,
@@ -86,9 +127,14 @@ class LiveCardOverlay extends StatelessWidget {
           label: '闲',
           labelColor: const Color(0xFF0020F8),
           left: playerLeft,
-          bottom: pairBottom,
+          bottomInset: bottomInset,
+          topInset: topInset,
+          textGap: textGap,
           cardWidth: cardWidth,
           cardHeight: cardHeight,
+          thirdWidth: thirdWidth,
+          thirdHeight: thirdHeight,
+          tag: tag,
           gap: gap,
         ),
         _pair(
@@ -98,9 +144,14 @@ class LiveCardOverlay extends StatelessWidget {
           label: '庄',
           labelColor: const Color(0xFFF0454A),
           left: bankerLeft,
-          bottom: pairBottom,
+          bottomInset: bottomInset,
+          topInset: topInset,
+          textGap: textGap,
           cardWidth: cardWidth,
           cardHeight: cardHeight,
+          thirdWidth: thirdWidth,
+          thirdHeight: thirdHeight,
+          tag: tag,
           gap: gap,
         ),
       ],
@@ -114,9 +165,14 @@ class LiveCardOverlay extends StatelessWidget {
     required String label,
     required Color labelColor,
     required double left,
-    required double bottom,
+    required double bottomInset,
+    required double topInset,
+    required double textGap,
     required double cardWidth,
     required double cardHeight,
+    required double thirdWidth,
+    required double thirdHeight,
+    required double tag,
     required double gap,
   }) {
     final first = hand.slots[slots[0]];
@@ -142,37 +198,59 @@ class LiveCardOverlay extends StatelessWidget {
         ),
     ];
     if (cards.isEmpty && extra == null) return const SizedBox.shrink();
-    final tag = cardWidth * 0.289;
-    // 26 px above the label, 27 px between the label and the pair.
-    final aboveLabel = cardHeight * 0.081;
-    final aboveCards = cardHeight * 0.084;
-    return Positioned(
-      left: left,
-      bottom: bottom,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+    final tagHeight = tag * 0.89;
+    final pairWidth = cardWidth * 2 + gap;
+    final thirdSpan = thirdWidth;
+    final thirdLeft = left + (pairWidth - thirdHeight) / 2;
+    // Badge always 5px above the permanent bottom pair.
+    final badgeBottom = bottomInset + cardHeight + textGap;
+    return Positioned.fill(
+      child: Stack(
+        clipBehavior: Clip.none,
         children: [
-          if (extra != null)
-            RotatedBox(
-              key: ValueKey<String>('card-$third-rotated'),
-              quarterTurns: 1,
-              child: _DealtCard(
-                slot: third,
-                code: extra,
-                width: cardWidth,
-                height: cardHeight,
-                revealAfter: revealAfter,
+          if (cards.isNotEmpty)
+            Positioned(
+              left: left,
+              bottom: bottomInset,
+              width: pairWidth,
+              height: cardHeight,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: cards,
               ),
             ),
-          if (extra != null) SizedBox(height: aboveLabel),
           if (cards.isNotEmpty)
-            _HandTag(label: label, color: labelColor, width: tag),
-          if (cards.isNotEmpty) SizedBox(height: aboveCards),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: cards,
-          ),
+            Positioned(
+              left: left + (pairWidth - tag) / 2,
+              bottom: badgeBottom,
+              width: tag,
+              height: tagHeight,
+              child: _HandTag(label: label, color: labelColor, width: tag),
+            ),
+          // 3rd card — top: 0 on the board wrapper; size independent of bottom.
+          if (extra != null)
+            Positioned(
+              left: thirdLeft,
+              top: topInset,
+              width: thirdHeight,
+              height: thirdSpan,
+              child: RotatedBox(
+                key: ValueKey<String>('card-$third-rotated'),
+                quarterTurns: 1,
+                child: SizedBox(
+                  width: thirdWidth,
+                  height: thirdHeight,
+                  child: _DealtCard(
+                    slot: third,
+                    code: extra,
+                    width: thirdWidth,
+                    height: thirdHeight,
+                    revealAfter: revealAfter,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

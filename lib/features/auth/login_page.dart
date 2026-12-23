@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/config/app_config.dart';
 import '../../core/diagnostics/login_diagnostics.dart';
+import '../../core/network/network_connectivity.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/local_storage.dart';
 import '../../core/theme/app_theme.dart';
@@ -123,6 +124,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     );
     setState(() => _submitting = true);
     String? failure;
+    var networkFailure = false;
     var loginCompleted = false;
     try {
       LoginDiagnostics.event('auth_service_call_started');
@@ -159,6 +161,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     } on AuthException catch (error) {
       if (error.lockedUntil != null) _applyLock(error.lockedUntil!);
       failure = error.message;
+      networkFailure = error.networkFailure;
       LoginDiagnostics.event(
         'login_auth_exception',
         fields: {'exceptionType': error.runtimeType.toString()},
@@ -180,6 +183,10 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       );
     }
     if (!mounted || failure == null) return;
+    if (networkFailure) {
+      await ref.read(networkConnectivityProvider.notifier).refreshNow();
+      if (ref.read(networkConnectivityProvider).isOffline) return;
+    }
     await _notice(failure, kind: GoldDialogKind.error);
   }
 

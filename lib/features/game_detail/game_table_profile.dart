@@ -24,7 +24,7 @@ class GameTableProfile {
   final GameTableBoard board;
 
   /// Optional fixed Ask Road lifetime; null uses the active countdown, or a
-  /// 10-second fallback when no countdown is available.
+  /// 2-second fallback when no countdown is available.
   final Duration? askRoadPredictionValidity;
 
   /// Result keys read by the current board, in the order that board places them.
@@ -34,7 +34,22 @@ class GameTableProfile {
 
   static const baccarat = GameTableProfile(
     gameType: 'BACCARAT',
-    allowedResultKeys: {'banker', 'player', 'tie', 'bankerPair', 'playerPair'},
+    // Must include every key the operator can put in updateResult (pipe-
+    // joined). Rejecting big/small/lucky* aborted settlement motion and made
+    // chips vanish when Round finished cleared confirmed bets.
+    allowedResultKeys: {
+      'banker',
+      'player',
+      'tie',
+      'bankerPair',
+      'playerPair',
+      'big',
+      'small',
+      'lucky6Two',
+      'lucky6Three',
+      'lucky7Two',
+      'lucky7Three',
+    },
     mainResultKeys: {'banker', 'player', 'tie'},
     limitKeyOrder: ['banker', 'player', 'tie', 'bankerPair', 'playerPair'],
     footerLabels: [

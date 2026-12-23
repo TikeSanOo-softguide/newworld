@@ -11,6 +11,7 @@ import '../../core/router/app_router.dart';
 import '../../core/storage/secure_storage.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_dialog.dart';
+import '../../core/widgets/common_notice_modal.dart';
 import '../auth/auth_service.dart';
 import '../auth/no_bet_auto_logout_watcher.dart';
 import 'desk_session_state.dart';
@@ -119,8 +120,11 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     _socketStatusSubscription = _lobbySocket.statuses.listen((status) {
       if (!mounted) return;
       if (status.connected) {
-        debugPrint('[LobbySocket] lobby connected; synchronizing desk history');
-        setState(() => _realtimeError = null);
+        debugPrint(
+          '[LobbySocket] t=${socketDiagnosticTimestamp()} '
+          'lobby connected; synchronizing desk history',
+        );
+        _clearRealtimeError();
         unawaited(_synchronizeDeskResults());
         if (_hasSeenSocketConnection && _socketWasLost) {
           _socketWasLost = false;
@@ -134,16 +138,21 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       } else {
         if (status.error != null) {
           debugPrint(
-            '[LobbySocket] lobby disconnected '
+            '[LobbySocket] t=${socketDiagnosticTimestamp()} '
+            'lobby disconnected '
             'authenticationRejected=${status.authenticationFailed} '
             'error=${status.error}',
           );
           if (status.authenticationFailed) {
             setState(() => _realtimeError = '实时连接身份验证失败，请重新登录');
             unawaited(_verifySocketAuthentication());
-          } else {
+          } else if (ref.read(noBetAutoLogoutWatcherProvider).sessionActive) {
             setState(() => _realtimeError = '实时连接失败：${status.error}，正在尝试重新连接');
+          } else {
+            _clearRealtimeError();
           }
+        } else {
+          _clearRealtimeError();
         }
         if (_hasSeenSocketConnection) _socketWasLost = true;
       }
@@ -154,6 +163,11 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       }
     });
     _loadMember();
+  }
+
+  void _clearRealtimeError() {
+    if (_realtimeError == null) return;
+    setState(() => _realtimeError = null);
   }
 
   @override
@@ -221,10 +235,8 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         .read(lobbyPreloadProvider)
         .setting('pc_popup_announcement');
     if (notice == null || notice.trim().isEmpty) return;
-    await showGoldDialog(
+    await showCommonNoticeModal(
       context: context,
-      kind: GoldDialogKind.info,
-      title: '提示',
       message: notice.trim(),
     );
     if (mounted) context.go(AppRoutes.lobby);
@@ -291,15 +303,22 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       return;
     }
     final snapshot = ref.read(lobbyPreloadProvider);
+    final sessionState = ref.read(noBetAutoLogoutWatcherProvider);
     final deskIds = supportedLobbyDeskIds(
       snapshot,
-      activeDeskId: ref.read(noBetAutoLogoutWatcherProvider).activeDeskId,
+      activeDeskId: sessionState.activeDeskId,
     );
     debugPrint(
-      '[LobbySocket] lobby connect requested '
+      '[LobbySocket] t=${socketDiagnosticTimestamp()} '
+      'lobby connect requested '
       'deskCount=${deskIds.length}',
     );
-    _lobbySocket.connect(token: token, deskIds: deskIds);
+    _lobbySocket.connect(
+      token: token,
+      deskIds: deskIds,
+      diagnosticCaller: 'lobby_page',
+      diagnosticSessionActive: sessionState.sessionActive,
+    );
     if (_lobbySocket.connected) unawaited(_synchronizeDeskResults());
   }
 
@@ -665,105 +684,140 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     );
 
     return GoldenDarkBackground(
-      useSafeArea: false,
-      child: ColoredBox(
-        color: const Color(0xFF080A06),
-        child: Column(
-          children: [
-            LobbyDashboardHeader(
-              account: _account,
-              balance: _balance,
-              onMenu: _openSettings,
-            ),
-            LobbyAnnouncementBanner(text: ticker),
-            LobbyGameCategoryTabs(
-              categories: games
-                  .map(
-                    (game) => LobbyGameCategory(
-                      id: game.id,
-                      name: game.name,
-                      type: game.type,
-                    ),
-                  )
-                  .toList(growable: false),
-              selectedId: _gameId,
-              onSelected: (id) => setState(() => _gameId = id),
-            ),
-            if (_profileError != null)
-              LobbyStateMessage(
-                message: _profileError!,
-                error: true,
-                onRetry: () => _loadMemberProfile(),
-              ),
-            if (_statusError != null)
-              LobbyStateMessage(
-                message: _statusError!,
-                error: true,
-                onRetry: () => _refreshLobby(),
-              ),
-            if (_realtimeError != null)
-              LobbyStateMessage(
-                message: _realtimeError!,
-                error: true,
-                onRetry: () => _connectLobbySocket(),
-              ),
-            if (lobbyLoadFailed && desks.isNotEmpty)
-              LobbyStateMessage(
-                message: '部分大厅数据加载失败，请重试',
-                error: true,
-                onRetry: () => _refreshLobby(),
-              ),
-            Expanded(
-              child: RefreshIndicator(
-                onRefresh: _refreshLobby,
-                color: CasinoColors.gold,
-                backgroundColor: const Color(0xFF211B12),
-                child: desks.isEmpty
-                    ? ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.symmetric(horizontal: 20),
-                        children: [
-                          const SizedBox(height: 100),
-                          LobbyStateMessage(
-                            message: lobbyLoadFailed
-                                ? '大厅数据加载失败'
-                                : games.isEmpty
-                                ? '暂无游戏分类'
-                                : '暂无可用台桌',
-                            error: lobbyLoadFailed,
-                            onRetry: lobbyLoadFailed ? _refreshLobby : null,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final mediaQuery = MediaQuery.of(context);
+          return MediaQuery(
+            data: mediaQuery.copyWith(size: constraints.biggest),
+            child: ColoredBox(
+              color: Colors.transparent,
+              child: Column(
+                children: [
+                  LobbyDashboardHeader(
+                    account: _account,
+                    balance: _balance,
+                    onMenu: _openSettings,
+                  ),
+                  LobbyAnnouncementBanner(text: ticker),
+                  LobbyGameCategoryTabs(
+                    categories: games
+                        .map(
+                          (game) => LobbyGameCategory(
+                            id: game.id,
+                            name: game.name,
+                            type: game.type,
                           ),
-                        ],
-                      )
-                    : ListView.separated(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.only(bottom: 12),
-                        itemCount: desks.length,
-                        separatorBuilder: (_, _) => const SizedBox.shrink(),
-                        itemBuilder: (context, index) {
-                          final desk = desks[index];
-                          return LobbyGameTableSection(
-                            desk: _dashboardData(desk),
-                            isTrial: _trial,
-                            onEnter: () {
-                              if (desk.opensTableDetail) {
-                                unawaited(_openBaccaratDesk(desk.id));
-                              } else {
-                                showGoldDialog(
-                                  context: context,
-                                  kind: GoldDialogKind.info,
-                                  title: desk.name,
-                                  message: '该游戏暂不支持移动端牌桌',
-                                );
-                              }
+                        )
+                        .toList(growable: false),
+                    selectedId: _gameId,
+                    onSelected: (id) => setState(() => _gameId = id),
+                  ),
+                  if (_profileError != null)
+                    LobbyStateMessage(
+                      message: _profileError!,
+                      error: true,
+                      onRetry: () => _loadMemberProfile(),
+                    ),
+                  if (_statusError != null)
+                    LobbyStateMessage(
+                      message: _statusError!,
+                      error: true,
+                      onRetry: () => _refreshLobby(),
+                    ),
+                  if (_realtimeError != null)
+                    LobbyStateMessage(
+                      message: _realtimeError!,
+                      error: true,
+                      onRetry: () => _connectLobbySocket(),
+                    ),
+                  if (lobbyLoadFailed && desks.isNotEmpty)
+                    LobbyStateMessage(
+                      message: '部分大厅数据加载失败，请重试',
+                      error: true,
+                      onRetry: () => _refreshLobby(),
+                    ),
+                  Expanded(
+                    child: RefreshIndicator(
+                      onRefresh: _refreshLobby,
+                      color: CasinoColors.gold,
+                      backgroundColor: const Color(0xFF211B12),
+                      child: LayoutBuilder(
+                        builder: (context, viewportConstraints) {
+                          final viewportSize = MediaQuery.sizeOf(context);
+                          final tabletSectionWidth =
+                              lobbyIsTabletViewport(viewportSize)
+                              ? lobbyTabletSectionWidth(
+                                  availableWidth: viewportConstraints.maxWidth,
+                                  viewportHeight: viewportConstraints.maxHeight,
+                                  compact: lobbyUsesCompactTabletChrome(
+                                    viewportSize,
+                                  ),
+                                )
+                              : null;
+                          if (desks.isEmpty) {
+                            return ListView(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                              ),
+                              children: [
+                                const SizedBox(height: 100),
+                                LobbyStateMessage(
+                                  message: lobbyLoadFailed
+                                      ? '大厅数据加载失败'
+                                      : games.isEmpty
+                                      ? '暂无游戏分类'
+                                      : '暂无可用台桌',
+                                  error: lobbyLoadFailed,
+                                  onRetry: lobbyLoadFailed
+                                      ? _refreshLobby
+                                      : null,
+                                ),
+                              ],
+                            );
+                          }
+                          return ListView.separated(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.only(bottom: 12),
+                            itemCount: desks.length,
+                            separatorBuilder: (_, _) => const SizedBox.shrink(),
+                            itemBuilder: (context, index) {
+                              final desk = desks[index];
+                              final section = LobbyGameTableSection(
+                                desk: _dashboardData(desk),
+                                isTrial: _trial,
+                                onEnter: () {
+                                  if (desk.opensTableDetail) {
+                                    unawaited(_openBaccaratDesk(desk.id));
+                                  } else {
+                                    showGoldDialog(
+                                      context: context,
+                                      kind: GoldDialogKind.info,
+                                      title: desk.name,
+                                      message: '该游戏暂不支持移动端牌桌',
+                                    );
+                                  }
+                                },
+                              );
+                              if (tabletSectionWidth == null) return section;
+                              return Align(
+                                alignment: Alignment.topCenter,
+                                child: SizedBox(
+                                  width: tabletSectionWidth,
+                                  child: section,
+                                ),
+                              );
                             },
                           );
                         },
                       ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

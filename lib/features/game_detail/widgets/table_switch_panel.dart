@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../lobby/desk_name.dart';
@@ -9,6 +11,7 @@ import '../../lobby/roadmap/roadmap_models.dart';
 import '../../lobby/roadmap/roadmap_painter.dart';
 import '../../lobby/roadmap/roadmap_title_watermark.dart';
 import '../../lobby/widgets/lobby_dashboard_widgets.dart';
+import '../table_switch_layout.dart';
 import 'cross_desk_result_overlay.dart';
 
 /// Reference frame is 600px wide and the list starts at x=94.
@@ -46,25 +49,32 @@ String deskSwitchMessage(String deskName) => '正在换到$deskName...';
 /// Shown while the list is open. It stays in the visible strip, vertically
 /// centered, with its right side against the list.
 class TableSwitchEdgeButton extends StatelessWidget {
-  const TableSwitchEdgeButton({super.key, required this.onPressed});
+  const TableSwitchEdgeButton({
+    super.key,
+    required this.onPressed,
+    this.width,
+    this.height,
+  });
 
   final VoidCallback onPressed;
+  final double? width;
+  final double? height;
 
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
 
-    final width = size.width * (64 / 600);
-    final height = size.height * (176 / 960);
-    final radius = width * 0.28;
+    final buttonWidth = width ?? size.width * (64 / 600);
+    final buttonHeight = height ?? size.height * (176 / 960);
+    final radius = buttonWidth * 0.28;
     final borderRadius = BorderRadius.only(
       topLeft: Radius.circular(radius),
       bottomLeft: Radius.circular(radius),
     );
 
     return SizedBox(
-      width: width,
-      height: height,
+      width: buttonWidth,
+      height: buttonHeight,
       child: Material(
         color: Colors.transparent,
         borderRadius: borderRadius,
@@ -80,18 +90,18 @@ class TableSwitchEdgeButton extends StatelessWidget {
                 end: Alignment.bottomCenter,
                 colors: [Color(0xFF0E233F), Color(0xFF405E7C)],
               ),
-              border: Border.all(color: const Color(0xFFEAF2F8), width: 3),
+              border: Border.all(color: const Color(0xFFEAF2F8), width: 1.5),
             ),
 
             child: Padding(
-              padding: EdgeInsets.symmetric(vertical: height * 0.08),
+              padding: EdgeInsets.symmetric(vertical: buttonHeight * 0.08),
               child: Center(
                 child: Text(
                   '切\n换\n台\n桌',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: const Color(0xFFF2F5F8),
-                    fontSize: width * 0.42,
+                    fontSize: buttonWidth * 0.42,
                     fontWeight: FontWeight.w500,
                     height: 1.28,
                   ),
@@ -189,7 +199,7 @@ class _TableSwitchPanelState extends State<TableSwitchPanel> {
     final width =
         MediaQuery.sizeOf(context).width * tableSwitchPanelWidthFactor;
     final visible = _visibleDesks();
-    final tabHeight = width * (47 / 505);
+    final tabHeight = tableSwitchTabHeight(width);
     return Material(
       key: const ValueKey('table-switch-panel'),
       color: const Color(0xFF000000),
@@ -213,21 +223,32 @@ class _TableSwitchPanelState extends State<TableSwitchPanel> {
                           style: TextStyle(color: Colors.white70),
                         ),
                       )
-                    : ListView.builder(
-                        key: const ValueKey('table-switch-list'),
-                        padding: EdgeInsets.only(bottom: width * (8 / 505)),
-                        itemCount: visible.length,
-                        itemBuilder: (context, index) {
-                          final desk = visible[index];
-                          final id = _asInt(desk['id']) ?? 0;
-                          return _DeskSwitchCard(
-                            desk: desk,
-                            current: id == widget.currentDeskId,
-                            trial: widget.trial,
-                            clock: widget.clockFor(id),
-                            hasConfirmedBet:
-                                (widget.confirmedBetAmountByDesk[id] ?? 0) > 0,
-                            onTap: () => widget.onSelect(desk),
+                    : LayoutBuilder(
+                        builder: (context, constraints) {
+                          final layout = tableSwitchListLayout(
+                            panelWidth: width,
+                            listViewportHeight: constraints.maxHeight,
+                          );
+                          return ListView.builder(
+                            key: const ValueKey('table-switch-list'),
+                            padding: EdgeInsets.zero,
+                            itemExtent: layout.sectionHeight,
+                            itemCount: visible.length,
+                            itemBuilder: (context, index) {
+                              final desk = visible[index];
+                              final id = _asInt(desk['id']) ?? 0;
+                              return _DeskSwitchCard(
+                                desk: desk,
+                                layout: layout,
+                                current: id == widget.currentDeskId,
+                                trial: widget.trial,
+                                clock: widget.clockFor(id),
+                                hasConfirmedBet:
+                                    (widget.confirmedBetAmountByDesk[id] ?? 0) >
+                                    0,
+                                onTap: () => widget.onSelect(desk),
+                              );
+                            },
                           );
                         },
                       ),
@@ -285,6 +306,8 @@ class _CategoryTabs extends StatelessWidget {
                   height: height,
                   selected: selected == tab.$1,
                   onTap: () => onSelected(tab.$1),
+                  isFirst: tab.$1 == 'ALL',
+                  isLast: tab.$1 == 'LONGHU',
                 ),
               ),
             ],
@@ -301,22 +324,32 @@ class _CategoryTab extends StatelessWidget {
     required this.height,
     required this.selected,
     required this.onTap,
+    this.isFirst = false,
+    this.isLast = false,
   });
 
   final String label;
   final double height;
   final bool selected;
   final VoidCallback onTap;
+  final bool isFirst;
+  final bool isLast;
 
   @override
   Widget build(BuildContext context) {
+    final borderRadius = BorderRadius.only(
+      topLeft: Radius.circular(isFirst ? 14 : 0),
+      topRight: Radius.circular(isLast ? 14 : 0),
+    );
     return Material(
       color: const Color(0xFF000000),
       child: InkWell(
+        borderRadius: borderRadius,
         key: ValueKey('desk-tab-$label'),
         onTap: onTap,
         child: Ink(
           decoration: BoxDecoration(
+            borderRadius: borderRadius,
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
@@ -344,6 +377,7 @@ class _CategoryTab extends StatelessWidget {
 class _DeskSwitchCard extends StatelessWidget {
   const _DeskSwitchCard({
     required this.desk,
+    required this.layout,
     required this.current,
     required this.trial,
     required this.clock,
@@ -352,6 +386,7 @@ class _DeskSwitchCard extends StatelessWidget {
   });
 
   final Map<String, dynamic> desk;
+  final TableSwitchListLayout layout;
   final bool current;
   final bool trial;
   final DeskListClock? clock;
@@ -368,25 +403,21 @@ class _DeskSwitchCard extends StatelessWidget {
         .toList(growable: false);
     final shuffling = deskIsShuffling(desk);
     final progress = _progress(clock, desk);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final headerHeight = width * (40 / 505);
-        final barHeight = width * (6 / 505);
-        final gap = width * (6 / 505);
-        final fontSize = headerHeight * 0.52;
-        final deskNameColor = current
-            ? Colors.white
-            : const Color(0xFFE6E2D9);
-        final statisticColor = current
-            ? Colors.white
-            : const Color(0xFFE0E0E0);
-        return GestureDetector(
-          key: ValueKey('desk-switch-$id'),
-          onTap: onTap,
-          behavior: HitTestBehavior.opaque,
+    final width = layout.panelWidth;
+    final headerHeight = layout.headerHeight;
+    final barHeight = layout.barHeight;
+    final fontSize = headerHeight * 0.52;
+    final deskNameColor = current ? Colors.white : const Color(0xFFE6E2D9);
+    final statisticColor = current ? Colors.white : const Color(0xFFE0E0E0);
+    return GestureDetector(
+      key: ValueKey('desk-switch-$id'),
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: ClipRect(
+        child: SizedBox(
+          height: layout.sectionHeight,
           child: Padding(
-            padding: EdgeInsets.only(bottom: gap),
+            padding: EdgeInsets.only(bottom: layout.sectionGap),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -418,7 +449,7 @@ class _DeskSwitchCard extends StatelessWidget {
                               SizedBox(width: fontSize * 0.35),
                               DeskConfirmedBetMark(
                                 key: ValueKey('desk-bet-mark-$id'),
-                                size: (headerHeight * 0.55).clamp(12.0, 16.0),
+                                size: math.min(16.0, headerHeight * 0.55),
                               ),
                             ],
                           ],
@@ -457,23 +488,25 @@ class _DeskSwitchCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                _SwitchRoadPreview(
-                  roadmap: roadmap,
-                  shuffling: shuffling,
-                  trial: trial,
-                  current: current,
-                  boardColor: shuffling
-                      ? listShuffleBoardColor
-                      : listRoadBoardColor,
-                  lineColor: shuffling
-                      ? listShuffleLineColor
-                      : const Color(0xFFC2C2C2),
+                Expanded(
+                  child: _SwitchRoadPreview(
+                    roadmap: roadmap,
+                    shuffling: shuffling,
+                    trial: trial,
+                    current: current,
+                    boardColor: shuffling
+                        ? listShuffleBoardColor
+                        : listRoadBoardColor,
+                    lineColor: shuffling
+                        ? listShuffleLineColor
+                        : const Color(0xFFC2C2C2),
+                  ),
                 ),
               ],
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -497,95 +530,140 @@ class _SwitchRoadPreview extends StatelessWidget {
   final Color boardColor;
   final Color lineColor;
 
-  static const beadColumns = 6;
-  static const bigColumns = 13;
-  static const cellAspect = 22 / 26;
+  static const beadColumns = tableSwitchBeadColumns;
+  static const bigColumns = tableSwitchBigColumns;
+  static const cellAspect = tableSwitchRoadCellAspect;
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        ColoredBox(
-          color: boardColor,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final outerMargin = constraints.maxWidth * (3 / 505);
-              final innerWidth = (constraints.maxWidth - outerMargin * 2)
-                  .clamp(0.0, double.infinity)
-                  .toDouble();
-              final units = beadColumns + bigColumns + listRoadGapOverBeadCell;
-              final cell = innerWidth / units;
-              final title = cell * cellAspect * 0.90;
-              final boardGap = cell * listRoadGapOverBeadCell;
-              return Padding(
-                padding: EdgeInsets.all(outerMargin),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: cell * beadColumns,
-                      child: Stack(
-                        alignment: Alignment.center,
+    return ClipRect(
+      child: Stack(
+        children: [
+          ColoredBox(
+            color: boardColor,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final outerMargin =
+                    constraints.maxWidth * tableSwitchRoadMarginOverWidth;
+                final innerWidth = (constraints.maxWidth - outerMargin * 2)
+                    .clamp(0.0, double.infinity)
+                    .toDouble();
+                final innerHeight = (constraints.maxHeight - outerMargin * 2)
+                    .clamp(0.0, double.infinity)
+                    .toDouble();
+                final units =
+                    beadColumns + bigColumns + listRoadGapOverBeadCell;
+                final cellFromWidth = units <= 0 ? 0.0 : innerWidth / units;
+                final squareGridHeight = cellFromWidth * beadPlateRows;
+                late final double cellWidth;
+                late final double cellHeight;
+                if (innerHeight > 0 && squareGridHeight > innerHeight) {
+                  // Short board: keep square cells and fit the 6-row grid.
+                  cellHeight = innerHeight / beadPlateRows;
+                  cellWidth = cellHeight;
+                } else {
+                  // Tall board: keep full width and fill the allocated height.
+                  cellWidth = cellFromWidth;
+                  cellHeight = innerHeight > 0
+                      ? innerHeight / beadPlateRows
+                      : cellFromWidth;
+                }
+                final title = cellHeight * 0.90;
+                final boardGap = cellWidth * listRoadGapOverBeadCell;
+                final gridHeight = cellHeight * beadPlateRows;
+                return Padding(
+                  padding: EdgeInsets.all(outerMargin),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(
+                      width: cellWidth * units,
+                      height: gridHeight,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          IgnorePointer(
-                            child: RoadmapTitleWatermark(
-                              label: '珠盘路',
-                              size: title,
+                          SizedBox(
+                            width: cellWidth * beadColumns,
+                            height: gridHeight,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                IgnorePointer(
+                                  child: RoadmapTitleWatermark(
+                                    label: '珠盘路',
+                                    size: title,
+                                  ),
+                                ),
+                                _grid(
+                                  calculateMarkerRoad(roadmap),
+                                  columns: beadColumns,
+                                  cellWidth: cellWidth,
+                                  cellHeight: cellHeight,
+                                ),
+                              ],
                             ),
                           ),
-                          _grid(
-                            calculateMarkerRoad(roadmap),
-                            columns: beadColumns,
+                          SizedBox(
+                            key: const ValueKey('road-board-gap'),
+                            width: boardGap,
+                          ),
+                          SizedBox(
+                            width: cellWidth * bigColumns,
+                            height: gridHeight,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                IgnorePointer(
+                                  child: RoadmapTitleWatermark(
+                                    label: '大路',
+                                    size: title,
+                                  ),
+                                ),
+                                _grid(
+                                  calculateBigRoad(roadmap),
+                                  columns: bigColumns,
+                                  cellWidth: cellWidth,
+                                  cellHeight: cellHeight,
+                                ),
+                                if (trial || shuffling)
+                                  IgnorePointer(
+                                    child: _SwitchRoadStamp(
+                                      shuffling: shuffling,
+                                      trial: trial,
+                                      title: title,
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    SizedBox(
-                      key: const ValueKey('road-board-gap'),
-                      width: boardGap,
-                    ),
-                    Expanded(
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          IgnorePointer(
-                            child: RoadmapTitleWatermark(
-                              label: '大路',
-                              size: title,
-                            ),
-                          ),
-                          _grid(calculateBigRoad(roadmap), columns: bigColumns),
-                          if (trial || shuffling)
-                            IgnorePointer(
-                              child: _SwitchRoadStamp(
-                                shuffling: shuffling,
-                                trial: trial,
-                                title: title,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
+                  ),
+                );
+              },
+            ),
           ),
-        ),
-        if (current) const Positioned.fill(child: _CurrentDeskMark()),
-      ],
+          if (current) const Positioned.fill(child: _CurrentDeskMark()),
+        ],
+      ),
     );
   }
 
-  Widget _grid(RoadmapGrid grid, {required int columns}) {
+  Widget _grid(
+    RoadmapGrid grid, {
+    required int columns,
+    required double cellWidth,
+    required double cellHeight,
+  }) {
+    final aspect = cellWidth <= 0 ? cellAspect : cellHeight / cellWidth;
     return RoadmapGridView(
       key: ValueKey('road-grid-${grid.type.name}'),
       grid: grid,
-      cellWidth: 12,
-      cellHeight: 12,
+      cellWidth: cellWidth,
+      cellHeight: cellHeight,
       visibleRows: beadPlateRows,
       visibleColumns: columns,
-      heightOverWidth: cellAspect,
+      heightOverWidth: aspect,
       boardColor: Colors.transparent,
       gridLineColor: lineColor,
       gridLineWidth: 1,
@@ -615,20 +693,27 @@ class _CurrentDeskLabel extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final pin = (constraints.maxHeight * 0.30).clamp(28.0, 52.0);
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.location_on, color: const Color(0xFFD2131B), size: pin),
-            Text(
-              '您当前所在的台',
-              style: TextStyle(
+        return FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.location_on,
                 color: const Color(0xFFD2131B),
-                fontSize: pin * 0.38,
-                fontWeight: FontWeight.w700,
-                height: 1.05,
+                size: pin,
               ),
-            ),
-          ],
+              Text(
+                '您当前所在的台',
+                style: TextStyle(
+                  color: const Color(0xFFD2131B),
+                  fontSize: pin * 0.38,
+                  fontWeight: FontWeight.w700,
+                  height: 1.05,
+                ),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -689,7 +774,7 @@ class _TrialStamp extends StatelessWidget {
         border: Border.all(color: const Color(0xF2C44746), width: 1),
       ),
       child: Text(
-        '试玩中',
+        '试玩本路',
         style: TextStyle(
           color: const Color(0xF2C44746),
           fontSize: title * 0.85,

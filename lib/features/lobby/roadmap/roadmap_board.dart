@@ -23,6 +23,7 @@ class RoadmapBoard extends StatelessWidget {
     this.trailingOverlay,
     this.guessPulse = 0,
     this.gridLineWidth = 0.8,
+    this.ovalMarkers = false,
   });
 
   final RoadmapGrid markerRoad;
@@ -37,6 +38,10 @@ class RoadmapBoard extends StatelessWidget {
   final Widget? trailingOverlay;
   final double guessPulse;
   final double gridLineWidth;
+
+  /// Detail roads draw markers as ellipses that follow the cell aspect.
+  /// Lobby cards keep circular markers.
+  final bool ovalMarkers;
 
   @override
   Widget build(BuildContext context) {
@@ -194,6 +199,7 @@ class RoadmapBoard extends StatelessWidget {
       gridLineColor: lineColor,
       gridLineWidth: gridLineWidth,
       referenceMarkers: true,
+      ovalMarkers: ovalMarkers,
       guessPulse: guessPulse,
     );
   }

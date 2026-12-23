@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/config/app_config.dart';
 import '../../core/network/api_client.dart';
+import '../../core/network/network_connectivity.dart';
+import '../../core/network/network_status_layer.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/local_storage.dart';
 import '../../core/storage/secure_storage.dart';
@@ -37,6 +40,8 @@ import 'baccarat_bet_validation.dart';
 import 'camera_playback.dart';
 import 'camera_views.dart';
 import 'detail_orientation.dart';
+import 'detail_layout_breakpoints.dart';
+import 'detail_portrait_layout.dart';
 import 'whep_playback.dart';
 import 'voice_announcement.dart';
 import 'voice_playback.dart';
@@ -45,6 +50,14 @@ import 'widgets/baccarat_roadmap_panel.dart';
 import 'widgets/cross_desk_result_overlay.dart';
 import 'widgets/table_switch_panel.dart';
 import 'widgets/baccarat_video_panel.dart';
+
+export 'detail_portrait_layout.dart'
+    show
+        detailPortraitLayout,
+        detailPortraitNeedsScroll,
+        detailRequiredPortraitHeight,
+        detailVideoPanelHeightForAspectRatio,
+        DetailPortraitLayout;
 
 const _settlementAttempts = 3;
 const _settlementRetryDelay = Duration(milliseconds: 400);
@@ -134,11 +147,15 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   final DetailOrientationLock _orientation = DetailOrientationLock();
   final GlobalKey _cameraSurfaceKey = GlobalKey();
   bool _soundEnabled = true;
+
+  /// Last decoded HLS/WHEP frame size (null until the player reports).
+  Size? _videoSourceSize;
   final VoiceAnnouncer _voices = VoiceAnnouncer();
   final VoicePlayback _voicePlayback = VoicePlayback();
   bool _trial = false;
   final DetailStatusPhrases _phrases = DetailStatusPhrases();
   String? _statusPhrase;
+  String? _roadmapStatusPhrase;
   Timer? _statusPhraseTimer;
   RoundResultPill? _roundPill;
   final DeskConfirmedStakeBook _stakeBook = DeskConfirmedStakeBook();
@@ -197,7 +214,12 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   final Map<String, String> _settlementResultKey = {};
   _SettlementWait? _settlementWait;
   Map<String, bool> _settlementMotion = const {};
+  Map<String, num> _settlementAmounts = const {};
   Set<String> _settlementFinished = const {};
+  Set<String> _resultWinners = const {};
+  int _settlementAnimationId = 0;
+  int? _settlementRoundId;
+  String? _lastSettlementAnimationKey;
   Timer? _settlementMotionTimer;
 
   bool get _holdLiveEvents => _syncBuffer.holdLiveEvents;
@@ -410,10 +432,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           _poolTotals = BaccaratPoolTotals.empty;
           _roundPill = null;
         }
-        if (phrase != null) _statusPhrase = phrase;
+        _applyStatusPhrase(phrase);
         if (previousRoundId != null && previousRoundId != desk.lastRoundId) {
           _clearStagedBets();
-          _clearSettlementMotion();
+          // Keep the settled chip snapshot alive until its motion completes.
+          if (_settlementMotionTimer == null) _clearSettlementMotion();
         }
       });
       ref.read(noBetAutoLogoutWatcherProvider.notifier).setActiveDesk(_deskId);
@@ -595,8 +618,16 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   void _connectSharedSocket(String token) {
     final snapshot = ref.read(lobbyPreloadProvider);
+    final sessionActive = ref
+        .read(noBetAutoLogoutWatcherProvider)
+        .sessionActive;
     final deskIds = supportedLobbyDeskIds(snapshot, activeDeskId: _deskId);
-    _socket.connect(token: token, deskIds: deskIds);
+    _socket.connect(
+      token: token,
+      deskIds: deskIds,
+      diagnosticCaller: 'game_table_detail_page',
+      diagnosticSessionActive: sessionActive,
+    );
   }
 
   void _onResult(LobbyRoundResult result) {
@@ -662,15 +693,21 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       );
     }
     final table = _gameProfile;
-    final resultKeys = result.key.split('|');
+    final resultKeys = result.key
+        .split('|')
+        .map((key) => key.trim())
+        .where((key) => key.isNotEmpty)
+        .toList(growable: false);
     if (resultKeys.any((key) => !table.allowedResultKeys.contains(key)) ||
         !resultKeys.any(table.mainResultKeys.contains)) {
       debugPrint(
         '[BaccaratDetail] ignoring invalid result '
-        'deskId=${result.deskId} roundId=${result.roundId}',
+        'deskId=${result.deskId} roundId=${result.roundId} '
+        'key=${result.key} allowed=${table.allowedResultKeys}',
       );
       return;
     }
+    setState(() => _resultWinners = Set.unmodifiable(resultKeys));
     final current = _desk?.results ?? const <LobbyRoundResult>[];
     final merged = reconcileResults(base: current, incoming: [result]);
     final badge = memberRoundBadge(
@@ -679,12 +716,12 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       netAmounts: result.netAmounts,
       longhu: _gameProfile.longhu,
     );
+    _startSettlementMotion(result);
     if (identical(merged, current)) {
       if (badge != null) setState(() => _roundPill = badge);
       _onSettlementResult(result);
       return;
     }
-    _startSettlementMotion(result);
     ref.read(lobbyPreloadProvider.notifier).upsertResult(result);
     if (result.deskId != _deskId) return;
     setState(() {
@@ -715,25 +752,56 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _startSettlementMotion(LobbyRoundResult result) {
-    if (result.roundId != _desk?.lastRoundId) return;
+    if (result.deskId != _deskId) return;
+    final animationKey = settlementAnimationIdentity(result);
+    if (_lastSettlementAnimationKey == animationKey) return;
+
+    // Freeze the board stake under this result's round before any finished /
+    // confirm_bets refresh can clear _confirmedBets.
+    _rememberCurrentStake(roundId: result.roundId);
+
+    final resultKeyById = {
+      for (final option in _options) option.id: option.key,
+    };
+    final amounts = settlementAmountsForRound(
+      resultRoundId: result.roundId,
+      openRoundId: _desk?.lastRoundId,
+      confirmedByKey: {
+        for (final entry in _confirmedBets.byResultKey.entries)
+          entry.key: entry.value.amount,
+      },
+      pendingById: _pendingBets,
+      pendingRoundId: _pendingRoundId,
+      resultKeyById: resultKeyById,
+      rememberedById: _rememberedStakeForRound(result.roundId),
+    );
+    if (amounts.isEmpty) return;
+
     final winners = result.key.split('|').toSet();
     final motion = <String, bool>{};
-    for (final bet in _confirmedBets.byResultKey.entries) {
-      if (bet.value.amount <= 0) continue;
-      motion[bet.key] = _betKeyWins(bet.key, winners);
+    for (final key in amounts.keys) {
+      motion[key] = _betKeyWins(key, winners);
     }
-    if (motion.isEmpty) return;
 
+    _lastSettlementAnimationKey = animationKey;
     _settlementMotionTimer?.cancel();
+    _settlementRoundId = result.roundId;
     setState(() {
-      _settlementMotion = motion;
+      _settlementMotion = Map.unmodifiable(motion);
+      _settlementAmounts = Map.unmodifiable(amounts);
       _settlementFinished = const {};
+      _settlementAnimationId++;
     });
     _settlementMotionTimer = Timer(const Duration(milliseconds: 3600), () {
       if (!mounted) return;
       setState(() {
-        _settlementFinished = Set<String>.of(motion.keys);
-        _settlementMotion = const {};
+        if (_desk?.lastRoundId == _settlementRoundId) {
+          _settlementFinished = Set.unmodifiable(amounts.keys);
+          _settlementMotion = const {};
+          _settlementMotionTimer = null;
+        } else {
+          _clearSettlementMotion();
+        }
       });
     });
   }
@@ -742,7 +810,21 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _settlementMotionTimer?.cancel();
     _settlementMotionTimer = null;
     _settlementMotion = const {};
+    _settlementAmounts = const {};
     _settlementFinished = const {};
+    _resultWinners = const {};
+    _settlementRoundId = null;
+    // After desk switch / round cleanup, allow the same desk:round to
+    // animate again. Live duplicate events still share one in-flight
+    // motion while _lastSettlementAnimationKey matches.
+    _lastSettlementAnimationKey = null;
+  }
+
+  Map<int, num>? _rememberedStakeForRound(int roundId) {
+    final memory = _stakeMemory[_deskId];
+    if (memory?.latestRoundId == roundId) return memory?.latest;
+    if (memory?.previousRoundId == roundId) return memory?.previous;
+    return null;
   }
 
   /// Bets follow the open round. The profile follows this member's result
@@ -884,7 +966,19 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           }
           _rememberCurrentStake();
           setState(() {
-            _confirmedBets = confirmed;
+            // Member-site lockDeskRefresh: an empty "Round finished" list must
+            // not wipe board chips before/during the win/lose motion.
+            if (confirmed.totalAmount > 0) {
+              _confirmedBets = confirmed;
+            } else if (_settlementMotionTimer != null ||
+                _settlementAmounts.isNotEmpty) {
+              // Settlement amounts already freeze the chips; keep local bets.
+            } else if (_confirmedBets.totalAmount > 0 &&
+                confirmedBetsReflectSettlement(confirmed)) {
+              // Keep chips for a late updateResult snapshot.
+            } else {
+              _confirmedBets = confirmed;
+            }
             _betsLoaded = true;
             _betsError = null;
           });
@@ -1121,9 +1215,12 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         roundId: _desk?.lastRoundId,
       );
       final displayedSeconds = countdown.remainingAt(clockNow);
-      final phrase = _phrases.onTimer(displayedSeconds);
       final reachedZero = displayedSeconds == 0;
       final predictionExpired = reachedZero && _clock.remainingSeconds > 0;
+      final timerPhrase = _phrases.onTimer(
+        status: next.status ?? 'betting',
+        seconds: displayedSeconds,
+      );
       if (reachedZero) _statusPhraseTimer?.cancel();
       _deskCountdowns[_deskId] = countdown;
       _countdownRevisions[_deskId] = (_countdownRevisions[_deskId] ?? 0) + 1;
@@ -1136,15 +1233,16 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         if (predictionExpired) _askRoadClearSignal++;
         if (reachedZero) {
           _statusPhrase = null;
-        } else if (phrase != null) {
-          _statusPhrase = phrase;
+          _roadmapStatusPhrase = null;
+        } else {
+          _applyStatusPhrase(timerPhrase);
         }
         if (countdownStarting && next.remainingSeconds > 0) {
           _cardSnapshot = null;
         }
       });
       _syncCountdownTicker();
-      if (phrase != null && !reachedZero) _armStatusPhrase();
+      if (timerPhrase != null) _armStatusPhrase();
       _playVoice(
         _voices.onTimer(
           status: next.status ?? 'betting',
@@ -1181,8 +1279,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           remainingSeconds: countdown.remainingAt(clockNow),
         );
         if (statusChanged) _askRoadClearSignal++;
-        if (phrase != null) _statusPhrase = phrase;
-        if (update.status == 'betting') _roundPill = null;
+        _applyStatusPhrase(phrase);
+        if (update.status == 'betting') {
+          _roundPill = null;
+          _resultWinners = const {};
+        }
       });
       _syncCountdownTicker();
       if (update.status == 'finished') {
@@ -1616,14 +1717,24 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _syncCountdownTicker();
       return;
     }
+    final currentSeconds = current?.remainingAt(now) ?? 0;
+    final timerPhrase = _phrases.onTimer(
+      status: current?.status ?? '',
+      seconds: currentSeconds,
+    );
+    if (current?.status == 'betting') {
+      _playVoice(_voices.onTimer(status: 'betting', seconds: currentSeconds));
+    }
     setState(() {
       if (current != null) {
         _roundStatus = BaccaratRoundStatus(
           status: current.status ?? _roundStatus?.status ?? 'active',
-          remainingSeconds: current.remainingAt(now),
+          remainingSeconds: currentSeconds,
         );
       }
+      _applyStatusPhrase(timerPhrase);
     });
+    if (timerPhrase != null) _armStatusPhrase();
     _syncCountdownTicker();
   }
 
@@ -1672,15 +1783,15 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     await _loadDetail(showLoading: false, switchToDeskId: id);
   }
 
-  bool _placeBet(BaccaratResultOption option) {
+  void _placeBet(BaccaratResultOption option) {
     final selectedChip = ref.read(selectedChipProvider);
-    if (!_bettingOpen || selectedChip == null) return false;
-    if (_submittingResultId == option.id) return false;
+    if (!_bettingOpen || selectedChip == null) return;
+    if (_submittingResultId == option.id) return;
     final roundId = _desk?.lastRoundId;
     if (_pendingRoundId != null &&
         roundId != null &&
         roundId != _pendingRoundId) {
-      return false;
+      return;
     }
     setState(() {
       _pendingRoundId ??= roundId;
@@ -1691,7 +1802,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           ifAbsent: () => selectedChip,
         );
     });
-    return true;
   }
 
   void _cancelStaged(BaccaratResultOption option) {
@@ -2196,7 +2306,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   void _showMessage(String message) {
     if (!mounted) return;
-    setState(() => _statusPhrase = message);
+    setState(() => _applyStatusPhrase(message));
     _armStatusPhrase(
       detailRepeatNotice(message) ? detailRepeatNoticeHold : null,
     );
@@ -2250,34 +2360,53 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   @override
   Widget build(BuildContext context) {
     final snapshot = ref.watch(lobbyPreloadProvider);
+    final offline = ref.watch(networkConnectivityProvider).isOffline;
+    final logoutPending = ref
+        .watch(noBetAutoLogoutWatcherProvider)
+        .logoutPending;
+    final networkStatusText = offline && !logoutPending
+        ? detailNetworkOfflineNoticeText
+        : null;
+    Widget withOfflineNotice(Widget page) {
+      if (networkStatusText == null) return page;
+      return Stack(
+        fit: StackFit.expand,
+        children: [page, const NetworkOfflineOverlay()],
+      );
+    }
+
     final desk = _desk;
     if (_loading && desk == null) {
-      return const Scaffold(
-        backgroundColor: Color(0xFF091728),
-        body: Center(child: CircularProgressIndicator()),
+      return withOfflineNotice(
+        const Scaffold(
+          backgroundColor: Color(0xFF091728),
+          body: Center(child: CircularProgressIndicator()),
+        ),
       );
     }
     if (desk == null) {
-      return Scaffold(
-        backgroundColor: const Color(0xFF091728),
-        body: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_error ?? '桌台信息暂不可用', textAlign: TextAlign.center),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: () => unawaited(_loadDetail()),
-                    child: const Text('重试'),
-                  ),
-                  TextButton(
-                    onPressed: () => unawaited(_leaveDetail()),
-                    child: const Text('返回大厅'),
-                  ),
-                ],
+      return withOfflineNotice(
+        Scaffold(
+          backgroundColor: const Color(0xFF091728),
+          body: SafeArea(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_error ?? '桌台信息暂不可用', textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () => unawaited(_loadDetail()),
+                      child: const Text('重试'),
+                    ),
+                    TextButton(
+                      onPressed: () => unawaited(_leaveDetail()),
+                      child: const Text('返回大厅'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -2286,6 +2415,10 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     }
 
     final results = _resultsForDesk(snapshot.desks);
+    final mediaSize = MediaQuery.sizeOf(context);
+    final safeAreaPadding = MediaQuery.paddingOf(context);
+    final videoContentWidth =
+        mediaSize.width - safeAreaPadding.left - safeAreaPadding.right;
     final camera = cameraForDeskView(
       cameras: snapshot.cameras,
       deskId: desk.id,
@@ -2331,10 +2464,17 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       landscape: _landscapeVideo,
       trialStamp: _roadStamp(),
       trialStampColor: _roadStampColor(),
-      statusText: _statusPhrase,
+      statusText: _tablePanelOpen && _landscapeVideo
+          ? null
+          : networkStatusText ?? _statusPhrase,
       badgeText: _roundPill?.outcome,
       badgeDetail: _roundPill?.detail,
       badgeDetailIsNote: _roundPill?.detailIsNote ?? false,
+      badgeOutcomeInk: _roundPill?.outcomeInk,
+      onSourceSize: (size) {
+        if (_videoSourceSize == size) return;
+        setState(() => _videoSourceSize = size);
+      },
       onVideoTap: () => unawaited(
         _landscapeVideo ? _exitLandscapeVideo() : _enterLandscapeVideo(),
       ),
@@ -2353,6 +2493,104 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       onSwitchCamera: () => setState(() => _cameraMenuOpen = !_cameraMenuOpen),
       soundEnabled: _soundEnabled,
       onSoundChanged: _setVoiceEnabled,
+    );
+    final statusBanners = <Widget>[
+      if (_error != null)
+        _MessageBanner(message: _error!, onRetry: () => _loadDetail()),
+      if (_socketError != null)
+        _MessageBanner(
+          message: '实时连接异常：$_socketError',
+          onRetry: () =>
+              _token == null ? _loadDetail() : _connectSharedSocket(_token!),
+        ),
+      if (_betsError != null)
+        _MessageBanner(
+          message: '当前投注状态读取失败：$_betsError',
+          onRetry: () => _token == null
+              ? _loadDetail()
+              : _loadOpenRoundAmounts(_token!, desk.lastRoundId),
+        ),
+      if (_poolError != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+          child: Text(
+            '台面投注汇总暂不可用：$_poolError',
+            style: const TextStyle(color: Color(0xFFFFB8A8), fontSize: 11),
+          ),
+        ),
+      if (_chipError != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            _chipError!,
+            style: const TextStyle(color: Color(0xFFFFB8A8), fontSize: 11),
+          ),
+        ),
+    ];
+    final bettingPanel = Stack(
+      children: [
+        BaccaratBettingPanel(
+          deskId: desk.id,
+          longhu: _gameProfile.longhu,
+          cards: _switchingDeskId == null ? _cardSnapshot : null,
+          options: _options,
+          confirmedBets: _confirmedBets.byResultKey,
+          confirmedTotalAmount: _confirmedBets.totalAmount,
+          pendingBets: _pendingBets,
+          chipDenominations: _displayChipDenominations,
+          poolTotals: _poolTotals.displayTotals.isEmpty
+              ? _poolTotals.totals
+              : _poolTotals.displayTotals,
+          selectedChip: ref.watch(selectedChipProvider),
+          balance: _balance,
+          minBet: desk.minBet,
+          maxBet: desk.maxBet,
+          bettingOpen:
+              bettingOpen && _betsLoaded && _betsError == null && !_loadingBets,
+          secondsRemaining: status?.remainingSeconds ?? 0,
+          submitting: _submitting,
+          submittingResultId: _submittingResultId,
+          canceling: _canceling,
+          onSelectChip: (chip) =>
+              ref.read(selectedChipProvider.notifier).select(chip),
+          onPlaceBet: _placeBet,
+          onConfirmZone: (option) => unawaited(_confirmStaged(option)),
+          onCancelZone: _cancelStaged,
+          onCancel: () => unawaited(_cancelBets()),
+          onRepeat: () => unawaited(_repeatLastBet()),
+          repeating: _repeating,
+          onHistory: () => unawaited(_openBettingReport()),
+          onCustomerService: () => unawaited(_showCustomerServiceInfo()),
+          boardBanner: _crossDesk.current == null
+              ? null
+              : CrossDeskResultBar(content: _crossDesk.current!.content),
+          resultOverlay: _roundPill == null
+              ? null
+              : _WinBadge(pill: _roundPill!),
+          settlementMotion: _settlementMotion,
+          settlementAmounts: _settlementAmounts,
+          settlementFinished: _settlementFinished,
+          settlementAnimationId: _settlementAnimationId,
+          resultWinners: _resultWinners,
+          stackChipDenominations: _chipDenominations,
+        ),
+      ],
+    );
+    final roadmapStatusText =
+        networkStatusText ?? _roadmapStatusPhrase ?? _statusPhrase;
+    final roadmapPanel = BaccaratRoadmapPanel(
+      longhu: _gameProfile.longhu,
+      results: results,
+      deskId: desk.id,
+      sessionId: desk.sessionId,
+      roundId: desk.lastRoundId,
+      clearSignal: _askRoadClearSignal,
+      remainingSeconds: status?.remainingSeconds ?? 0,
+      predictionValidity: _gameProfile.askRoadPredictionValidity,
+      initialPage: 1,
+      stamp: _roadStamp(),
+      stampColor: _roadStampColor(),
+      statusText: _tablePanelOpen ? null : roadmapStatusText,
     );
     return PopScope(
       canPop: !_landscapeVideo && !_tablePanelOpen && _switchingDeskId == null,
@@ -2376,176 +2614,134 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                   ? videoPanel
                   : SafeArea(
                       child: LayoutBuilder(
-                        builder: (context, _) {
-                          // Reference 1800x2880 content, below the status bar: the
-                          // video is 1074px and the betting panel is 1118px. They
-                          // share whatever space the roadmap does not use, so a
-                          // shorter painted road cannot leave the extra pixels in
-                          // the video.
-                          return Column(
-                            children: [
-                              Expanded(
-                                flex: _videoFullscreen ? 1 : 1074,
-                                child: videoPanel,
-                              ),
-                              if (!_videoFullscreen) ...[
-                                if (_error != null)
-                                  _MessageBanner(
-                                    message: _error!,
-                                    onRetry: () => _loadDetail(),
-                                  ),
-                                if (_socketError != null)
-                                  _MessageBanner(
-                                    message: '实时连接异常：$_socketError',
-                                    onRetry: () => _token == null
-                                        ? _loadDetail()
-                                        : _connectSharedSocket(_token!),
-                                  ),
-                                if (_betsError != null)
-                                  _MessageBanner(
-                                    message: '当前投注状态读取失败：$_betsError',
-                                    onRetry: () => _token == null
-                                        ? _loadDetail()
-                                        : _loadOpenRoundAmounts(
-                                            _token!,
-                                            desk.lastRoundId,
-                                          ),
-                                  ),
-                                if (_poolError != null)
-                                  Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      4,
-                                      12,
-                                      0,
-                                    ),
-                                    child: Text(
-                                      '台面投注汇总暂不可用：$_poolError',
-                                      style: const TextStyle(
-                                        color: Color(0xFFFFB8A8),
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ),
-                                if (_chipError != null)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                    child: Text(
-                                      _chipError!,
-                                      style: const TextStyle(
-                                        color: Color(0xFFFFB8A8),
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ),
+                        builder: (context, constraints) {
+                          if (_videoFullscreen) {
+                            return Column(
+                              children: [Expanded(child: videoPanel)],
+                            );
+                          }
+
+                          final width = constraints.maxWidth;
+                          final height = constraints.maxHeight;
+                          if (detailIsTabletViewport(
+                                width: width,
+                                height: height,
+                              ) &&
+                              width > height) {
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(flex: 48, child: videoPanel),
                                 Expanded(
-                                  flex: 1118,
-                                  child: Stack(
+                                  flex: 52,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
                                     children: [
-                                      BaccaratBettingPanel(
-                                        deskId: desk.id,
-                                        longhu: _gameProfile.longhu,
-                                        cards: _switchingDeskId == null
-                                            ? _cardSnapshot
-                                            : null,
-                                        options: _options,
-                                        confirmedBets:
-                                            _confirmedBets.byResultKey,
-                                        confirmedTotalAmount:
-                                            _confirmedBets.totalAmount,
-                                        pendingBets: _pendingBets,
-                                        chipDenominations:
-                                            _displayChipDenominations,
-                                        poolTotals:
-                                            _poolTotals.displayTotals.isEmpty
-                                            ? _poolTotals.totals
-                                            : _poolTotals.displayTotals,
-                                        selectedChip: ref.watch(
-                                          selectedChipProvider,
+                                      ...statusBanners,
+                                      Expanded(
+                                        flex: 58,
+                                        key: const ValueKey(
+                                          'detail-landscape-betting',
                                         ),
-                                        balance: _balance,
-                                        minBet: desk.minBet,
-                                        maxBet: desk.maxBet,
-                                        bettingOpen:
-                                            bettingOpen &&
-                                            _betsLoaded &&
-                                            _betsError == null &&
-                                            !_loadingBets,
-                                        secondsRemaining:
-                                            status?.remainingSeconds ?? 0,
-                                        submitting: _submitting,
-                                        submittingResultId: _submittingResultId,
-                                        canceling: _canceling,
-                                        onSelectChip: (chip) => ref
-                                            .read(selectedChipProvider.notifier)
-                                            .select(chip),
-                                        onPlaceBet: _placeBet,
-                                        onConfirmZone: (option) =>
-                                            unawaited(_confirmStaged(option)),
-                                        onCancelZone: _cancelStaged,
-                                        onCancel: () =>
-                                            unawaited(_cancelBets()),
-                                        onRepeat: () =>
-                                            unawaited(_repeatLastBet()),
-                                        repeating: _repeating,
-                                        onHistory: () =>
-                                            unawaited(_openBettingReport()),
-                                        onCustomerService: () => unawaited(
-                                          _showCustomerServiceInfo(),
-                                        ),
-                                        boardBanner: _crossDesk.current == null
-                                            ? null
-                                            : CrossDeskResultBar(
-                                                content:
-                                                    _crossDesk.current!.content,
-                                              ),
-                                        settlementMotion: _settlementMotion,
-                                        settlementFinished: _settlementFinished,
+                                        child: bettingPanel,
                                       ),
-                                      if (_roundPill != null)
-                                        Positioned.fill(
-                                          child: IgnorePointer(
-                                            child: Center(
-                                              child: _WinBadge(
-                                                pill: _roundPill!,
-                                              ),
-                                            ),
-                                          ),
+                                      Expanded(
+                                        flex: 42,
+                                        key: const ValueKey(
+                                          'detail-landscape-roadmap',
                                         ),
+                                        child: roadmapPanel,
+                                      ),
                                     ],
                                   ),
                                 ),
-                                BaccaratRoadmapPanel(
-                                  longhu: _gameProfile.longhu,
-                                  results: results,
-                                  deskId: desk.id,
-                                  sessionId: desk.sessionId,
-                                  roundId: desk.lastRoundId,
-                                  clearSignal: _askRoadClearSignal,
-                                  remainingSeconds:
-                                      status?.remainingSeconds ?? 0,
-                                  predictionValidity:
-                                      _gameProfile.askRoadPredictionValidity,
-                                  initialPage: 1,
-                                  stamp: _roadStamp(),
-                                  stampColor: _roadStampColor(),
-                                  statusText: _statusPhrase,
-                                ),
                               ],
+                            );
+                          }
+                          final bannerHeight = statusBanners.length * 64.0;
+                          final layout = detailPortraitLayout(
+                            width: width,
+                            availableHeight: constraints.maxHeight,
+                            additionalContentHeight: bannerHeight,
+                          );
+                          if (layout.needsScroll) {
+                            return SingleChildScrollView(
+                              key: const ValueKey(
+                                'detail-portrait-scroll-fallback',
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  SizedBox(
+                                    width: width,
+                                    height: layout.videoHeight,
+                                    child: videoPanel,
+                                  ),
+                                  ...statusBanners,
+                                  SizedBox(
+                                    key: const ValueKey(
+                                      'detail-portrait-betting',
+                                    ),
+                                    height: layout.bettingHeight,
+                                    child: bettingPanel,
+                                  ),
+                                  SizedBox(
+                                    key: const ValueKey(
+                                      'detail-portrait-roadmap',
+                                    ),
+                                    height: layout.roadmapHeight,
+                                    child: roadmapPanel,
+                                  ),
+                                ],
+                              ),
+                            );
+                          }
+
+                          // Fixed section heights from usable-viewport shares.
+                          // Leftover is not assigned to the video band.
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(
+                                key: const ValueKey('detail-portrait-video'),
+                                width: width,
+                                height: layout.videoHeight,
+                                child: videoPanel,
+                              ),
+                              ...statusBanners,
+                              SizedBox(
+                                key: const ValueKey('detail-portrait-betting'),
+                                height: layout.bettingHeight,
+                                child: bettingPanel,
+                              ),
+                              SizedBox(
+                                key: const ValueKey('detail-portrait-roadmap'),
+                                height: layout.roadmapHeight,
+                                child: roadmapPanel,
+                              ),
                             ],
                           );
                         },
                       ),
                     ),
             ),
+            if (networkStatusText != null &&
+                _videoFullscreen &&
+                !_landscapeVideo)
+              const NetworkOfflineOverlay(),
             if (_tablePanelOpen)
               Positioned(
                 // The video title strip stays visible above the list.
+                // SafeArea(maintainBottomViewPadding) keeps the 5th desk
+                // header above the system gesture bar on edge-to-edge phones.
                 top: _landscapeVideo
                     ? 0
-                    : MediaQuery.paddingOf(context).top + 27,
+                    : safeAreaPadding.top +
+                          detailVideoAnnouncementHeaderHeight(
+                            videoContentWidth,
+                          ),
                 right: 0,
                 bottom: 0,
                 child: TweenAnimationBuilder<Offset>(
@@ -2560,35 +2756,101 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                       child: child,
                     );
                   },
-                  child: TableSwitchPanel(
-                    desks: availableDesks,
-                    currentDeskId: _deskId,
-                    initialType: _gameProfile.gameType,
-                    trial: _trial,
-                    clockFor: _clockForDesk,
-                    confirmedBetAmountByDesk: Map<int, num>.of(
-                      _stakeBook.amounts,
+                  child: SafeArea(
+                    top: false,
+                    left: false,
+                    right: false,
+                    bottom: !_landscapeVideo,
+                    maintainBottomViewPadding: true,
+                    child: TableSwitchPanel(
+                      desks: availableDesks,
+                      currentDeskId: _deskId,
+                      initialType: _gameProfile.gameType,
+                      trial: _trial,
+                      clockFor: _clockForDesk,
+                      confirmedBetAmountByDesk: Map<int, num>.of(
+                        _stakeBook.amounts,
+                      ),
+                      onClose: () {
+                        setState(() => _tablePanelOpen = false);
+                      },
+                      onSelect: (desk) => unawaited(_selectDesk(desk)),
                     ),
-                    onClose: () {
-                      setState(() => _tablePanelOpen = false);
-                    },
-                    onSelect: (desk) => unawaited(_selectDesk(desk)),
                   ),
                 ),
               ),
             if (_tablePanelOpen && !_landscapeVideo)
-              Positioned(
-                top: MediaQuery.sizeOf(context).height * (1180 / 2880),
-                left: 0,
-                width: MediaQuery.sizeOf(context).width * (94 / 600),
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: EdgeInsets.zero,
+              Builder(
+                builder: (context) {
+                  final panelTop =
+                      safeAreaPadding.top +
+                      detailVideoAnnouncementHeaderHeight(videoContentWidth);
+                  final panelHeight = math.max(
+                    120.0,
+                    mediaSize.height - panelTop,
+                  );
+                  final edgeWidth = mediaSize.width * (64 / 600);
+                  final edgeHeight = math
+                      .min(panelHeight * 0.22, mediaSize.height * (176 / 960))
+                      .clamp(120.0, math.min(176.0, panelHeight * 0.30))
+                      .toDouble();
+                  final edgeTop = panelTop + (panelHeight - edgeHeight) * 0.38;
+                  final edgeLeft = mediaSize.width * (94 / 600) - edgeWidth;
+                  return Positioned(
+                    top: edgeTop,
+                    left: edgeLeft,
+                    width: edgeWidth,
+                    height: edgeHeight,
                     child: TableSwitchEdgeButton(
                       onPressed: () => setState(() => _tablePanelOpen = false),
+                      width: edgeWidth,
+                      height: edgeHeight,
                     ),
-                  ),
+                  );
+                },
+              ),
+            if (_tablePanelOpen &&
+                !_videoFullscreen &&
+                roadmapStatusText != null &&
+                roadmapStatusText.isNotEmpty)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: _landscapeVideo
+                    ? 0
+                    : safeAreaPadding.bottom +
+                          detailRoadFooterHeight(videoContentWidth),
+                top: _landscapeVideo ? 0 : null,
+                height: _landscapeVideo
+                    ? null
+                    : detailRoadBoardHeight(videoContentWidth),
+                child: IgnorePointer(
+                  key: const ValueKey('table-switch-status-overlay'),
+                  child: _landscapeVideo
+                      ? Align(
+                          alignment: const Alignment(0, 0.72),
+                          child: Builder(
+                            builder: (context) {
+                              final metrics = detailRoadStatusNoticeMetrics(
+                                MediaQuery.sizeOf(context).shortestSide,
+                              );
+                              return DetailStatusNoticeBand(
+                                text: roadmapStatusText,
+                                fontSize: metrics.fontSize,
+                                horizontalPadding: metrics.horizontalPadding,
+                                verticalPadding: metrics.verticalPadding,
+                              );
+                            },
+                          ),
+                        )
+                      : Center(
+                          child: DetailStatusNoticeBand(
+                            text: roadmapStatusText,
+                            metrics: detailRoadStatusNoticeMetrics(
+                              videoContentWidth,
+                            ),
+                          ),
+                        ),
                 ),
               ),
             if (_switchingLabel != null)
@@ -2686,8 +2948,21 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _statusPhraseTimer?.cancel();
     _statusPhraseTimer = Timer(hold ?? detailStatusPhraseHold, () {
       if (!mounted) return;
-      setState(() => _statusPhrase = null);
+      setState(() {
+        _statusPhrase = null;
+        _roadmapStatusPhrase = null;
+      });
     });
+  }
+
+  void _applyStatusPhrase(String? phrase) {
+    if (phrase == null) return;
+    if (phrase == detailFinalTenSecondsPhrase) {
+      _roadmapStatusPhrase = phrase;
+      return;
+    }
+    _statusPhrase = phrase;
+    _roadmapStatusPhrase = null;
   }
 
   Color _roadStampColor() => detailTrialStampColor;
@@ -2759,15 +3034,18 @@ class _WinBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               pill.outcome,
-              style: const TextStyle(
-                color: crossDeskDeskInk,
-                fontSize: 22,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: pill.outcomeInk,
+                fontSize: 20,
                 fontWeight: FontWeight.w800,
                 height: 1.1,
               ),
@@ -2775,9 +3053,15 @@ class _WinBadge extends StatelessWidget {
             const SizedBox(height: 2),
             Text(
               pill.detail,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: pill.detailIsNote ? crossDeskZeroInk : crossDeskDeskInk,
-                fontSize: 18,
+                color: roundResultDetailInk(
+                  detail: pill.detail,
+                  detailIsNote: pill.detailIsNote,
+                ),
+                fontSize: 16,
                 fontWeight: FontWeight.w700,
                 height: 1.1,
               ),

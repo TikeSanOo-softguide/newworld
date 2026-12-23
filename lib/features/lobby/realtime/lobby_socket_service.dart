@@ -33,6 +33,18 @@ typedef LobbySocketFactory = LobbySocketConnection Function(
 
 typedef LobbySocketTokenProvider = Future<String?> Function();
 typedef LobbySocketCookieHeaderProvider = Future<String?> Function();
+typedef LobbySocketAuthDiagnostic = void Function(
+  String event, {
+  required int elapsedMs,
+  bool? tokenPresent,
+  bool? sessionCurrent,
+  String? detail,
+});
+
+int _nextLobbySocketServiceId = 0;
+int _nextLobbySocketWrapperId = 0;
+int _nextLobbySocketAttemptId = 0;
+int _nextLobbyEngineInstanceId = 0;
 
 abstract interface class LobbySocketConnection {
   bool get connected;
@@ -117,9 +129,16 @@ class LobbySocketService {
     this._tokenProvider,
     this._cookieHeaderProvider,
     this.allowBearerAuth = true,
-  }) : _socketFactory = socketFactory ?? _createSocket;
+  }) : _socketFactory = socketFactory ?? _createSocket,
+       _diagnosticServiceId = ++_nextLobbySocketServiceId {
+    _debugLog(
+      't=${socketDiagnosticTimestamp()} event=service_created '
+      'serviceId=$_diagnosticServiceId generation=$_sessionGeneration',
+    );
+  }
 
   final String apiBaseUrl;
+  final int _diagnosticServiceId;
   final LobbySocketFactory _socketFactory;
   final LobbySocketTokenProvider? _tokenProvider;
   final LobbySocketCookieHeaderProvider? _cookieHeaderProvider;
@@ -142,7 +161,10 @@ class LobbySocketService {
   bool _connectionStarted = false;
   bool _socketCreationPending = false;
   bool _authenticationBlocked = false;
+  bool _networkSuspended = false;
+  bool? _diagnosticSessionActive;
   int _sessionGeneration = 0;
+  int _socketAttemptSequence = 0;
   Object? _tokenReadError;
   void Function(dynamic)? _onConnect;
   void Function(dynamic)? _onDisconnect;
@@ -181,7 +203,23 @@ class LobbySocketService {
     return true;
   }
 
-  void connect({required String token, required Iterable<int> deskIds}) {
+  void connect({
+    required String token,
+    required Iterable<int> deskIds,
+    String diagnosticCaller = 'direct',
+    bool? diagnosticSessionActive,
+  }) {
+    if (_networkSuspended) return;
+    if (diagnosticSessionActive != null) {
+      _diagnosticSessionActive = diagnosticSessionActive;
+    }
+
+    _debugLog(
+      't=${socketDiagnosticTimestamp()} event=connect_requested '
+      'serviceId=$_diagnosticServiceId caller=$diagnosticCaller '
+      'sessionActive=${_diagnosticSessionActive ?? 'unknown'} '
+      'generation=$_sessionGeneration socketPresent=${_socket != null}',
+    );
     if (token.trim().isEmpty) {
       throw ArgumentError.value(token, 'token', 'Must not be empty');
     }
@@ -190,20 +228,50 @@ class LobbySocketService {
       return;
     }
     if ((_socket != null || _socketCreationPending) && _token != token) {
-      disconnect();
+      disconnect(
+        diagnosticReason: 'connect_token_changed',
+        diagnosticSessionActive: _diagnosticSessionActive,
+      );
     }
     updateDeskIds(deskIds);
     if (_socket == null && !_socketCreationPending) {
       _token = token;
       if (token != AppConstants.cookieSessionMarker) {
-        _createAuthenticatedSocket(token);
+        _createAuthenticatedSocket(token, creationReason: diagnosticCaller);
       } else {
         _socketCreationPending = true;
-        unawaited(_createSocketWithCookies(token, _sessionGeneration));
+        unawaited(
+          _createSocketWithCookies(token, _sessionGeneration, diagnosticCaller),
+        );
       }
     }
 
     _startConnection();
+  }
+
+  void suspendForNetwork() {
+    if (_networkSuspended) return;
+    _networkSuspended = true;
+    disconnect(
+      resetSession: false,
+      diagnosticReason: 'internet_unavailable',
+      diagnosticSessionActive: _diagnosticSessionActive,
+    );
+  }
+
+  void resumeAfterNetwork({
+    required String token,
+    required Iterable<int> deskIds,
+    String diagnosticCaller = 'network_recovery',
+    bool? diagnosticSessionActive,
+  }) {
+    _networkSuspended = false;
+    connect(
+      token: token,
+      deskIds: deskIds,
+      diagnosticCaller: diagnosticCaller,
+      diagnosticSessionActive: diagnosticSessionActive,
+    );
   }
 
   void updateDeskIds(Iterable<int> deskIds) {
@@ -217,10 +285,26 @@ class LobbySocketService {
     if (socket != null) _watchDeskRooms(socket);
   }
 
-  void disconnect({bool resetSession = true}) {
+  void disconnect({
+    bool resetSession = true,
+    String diagnosticReason = 'explicit_disconnect',
+    bool? diagnosticSessionActive,
+  }) {
+    if (diagnosticSessionActive != null) {
+      _diagnosticSessionActive = diagnosticSessionActive;
+    }
     final socket = _socket;
+    _debugLog(
+      't=${socketDiagnosticTimestamp()} event=disconnect_requested '
+      'serviceId=$_diagnosticServiceId resetSession=$resetSession '
+      'reason=$diagnosticReason socketPresent=${socket != null} '
+      'socketConnected=${socket?.connected ?? false} '
+      'sessionActive=${_diagnosticSessionActive ?? 'unknown'} '
+      'generation=$_sessionGeneration',
+    );
     if (resetSession) {
-      _sessionGeneration++;
+      _networkSuspended = false;
+      _advanceSessionGeneration(reason: diagnosticReason, socket: socket);
       _authenticationBlocked = false;
       _token = null;
       _deskIds = {};
@@ -232,7 +316,6 @@ class LobbySocketService {
     }
 
     if (socket == null) return;
-    _debugLog('disconnect requested resetSession=$resetSession');
     if (resetSession) {
       _detachListeners(socket);
       _socket = null;
@@ -245,7 +328,11 @@ class LobbySocketService {
     _statuses.add(const LobbySocketStatus(connected: false));
   }
 
-  Future<void> _createSocketWithCookies(String token, int generation) async {
+  Future<void> _createSocketWithCookies(
+    String token,
+    int generation,
+    String creationReason,
+  ) async {
     String? cookieHeader;
     try {
       cookieHeader = await _cookieHeaderProvider?.call();
@@ -264,39 +351,89 @@ class LobbySocketService {
 
     if (generation != _sessionGeneration ||
         _token != token ||
-        _authenticationBlocked) {
+        _authenticationBlocked ||
+        _networkSuspended) {
       if (generation == _sessionGeneration) _socketCreationPending = false;
       return;
     }
-    _createAuthenticatedSocket(token, cookieHeader: cookieHeader);
+    _createAuthenticatedSocket(
+      token,
+      cookieHeader: cookieHeader,
+      creationReason: creationReason,
+    );
   }
 
-  void _createAuthenticatedSocket(String token, {String? cookieHeader}) {
+  void _createAuthenticatedSocket(
+    String token, {
+    String? cookieHeader,
+    required String creationReason,
+  }) {
     _socketCreationPending = false;
-    if (_socket != null || _token != token || _authenticationBlocked) return;
+    if (_socket != null ||
+        _token != token ||
+        _authenticationBlocked ||
+        _networkSuspended) {
+      return;
+    }
 
     final url = socketServerUrl(apiBaseUrl);
     final generation = _sessionGeneration;
+    final serviceAttempt = ++_socketAttemptSequence;
+    final attemptId = ++_nextLobbySocketAttemptId;
+    LobbySocketConnection? attemptSocket;
     final options = socketOptions(
       token,
       cookieHeader: cookieHeader,
       tokenProvider: _tokenProvider,
       allowBearerAuth: allowBearerAuth,
       isSessionCurrent: () => generation == _sessionGeneration,
+      onAuthDiagnostic:
+          (event, {required elapsedMs, tokenPresent, sessionCurrent, detail}) {
+            final loggedSocket = attemptSocket;
+            final context = loggedSocket is _SocketIoConnection
+                ? loggedSocket.diagnosticContext
+                : 'serviceId=$_diagnosticServiceId socketWrapperId=pending '
+                      'attemptId=$attemptId serviceAttempt=$serviceAttempt '
+                      'engineId=- engineAttempt=0 engineSid=- '
+                      'transport=- closeReason=- closeDesc=-';
+            final currentGeneration = _sessionGeneration;
+            _debugLog(
+              't=${socketDiagnosticTimestamp()} $context '
+              'capturedGeneration=$generation '
+              'currentGeneration=$currentGeneration '
+              'sessionActive=${_diagnosticSessionActive ?? 'unknown'} '
+              'generation=$generation elapsedMs=$elapsedMs '
+              'tokenPresent=${tokenPresent ?? 'unknown'} '
+              'sessionCurrent=${sessionCurrent ?? generation == currentGeneration} '
+              '$event${detail == null ? '' : ' $detail'}',
+            );
+          },
       onTokenReadError: (error) {
         _tokenReadError = error;
         _debugLog('auth token read failed type=${error.runtimeType}');
       },
     );
-    _debugLog(
+    final socket = _socketFactory(url, options);
+    attemptSocket = socket;
+    if (socket is _SocketIoConnection) {
+      socket.socketAttemptId = attemptId;
+      socket.serviceId = _diagnosticServiceId;
+      socket.serviceAttempt = serviceAttempt;
+      socket.creationReason = creationReason;
+    }
+    _socket = socket;
+    _attachListeners(_socket!);
+    _lifecycleLog(
+      'event=socket_created capturedGeneration=$generation '
+      'currentGeneration=$_sessionGeneration creationReason=$creationReason',
+    );
+    _lifecycleLog(
       'creating connection url=$url path=/socket.io '
       'transport=${(options['transports'] as List).join(',')} '
       'timeoutMs=10000 '
       'reconnectDelayMs=1000..3000 deskCount=${_deskIds.length} '
       'authMode=${token == AppConstants.cookieSessionMarker ? 'cookie' : 'bearer'}',
     );
-    _socket = _socketFactory(url, options);
-    _attachListeners(_socket!);
     _startConnection();
   }
 
@@ -304,13 +441,56 @@ class LobbySocketService {
     final socket = _socket;
     if (socket == null || socket.connected || _connectionStarted) return;
     _connectionStarted = true;
-    _debugLog('connect requested');
+    _lifecycleLog('connect requested');
     _statuses.add(const LobbySocketStatus(connected: false));
     socket.connect();
   }
 
+  void _lifecycleLog(String message) {
+    final socket = _socket;
+    final context = socket is _SocketIoConnection
+        ? socket.diagnosticContext
+        : 'serviceId=$_diagnosticServiceId socketWrapperId=- '
+              'namespaceSocketId=- attemptId=- '
+              'serviceAttempt=- engineId=- engineAttempt=0 engineSid=- '
+              'transport=- closeReason=- closeDesc=-';
+    _debugLog('t=${socketDiagnosticTimestamp()} $context $message');
+  }
+
+  void recordSessionActivation({required String source}) {
+    _diagnosticSessionActive = true;
+    _debugLog(
+      't=${socketDiagnosticTimestamp()} event=session_activated '
+      'serviceId=$_diagnosticServiceId generation=$_sessionGeneration '
+      'source=$source sessionActive=true',
+    );
+  }
+
+  void _advanceSessionGeneration({
+    required String reason,
+    required LobbySocketConnection? socket,
+  }) {
+    final previousGeneration = _sessionGeneration;
+    _sessionGeneration++;
+    _debugLog(
+      't=${socketDiagnosticTimestamp()} event=generation_changed '
+      'serviceId=$_diagnosticServiceId old=$previousGeneration '
+      'new=$_sessionGeneration reason=$reason '
+      'socketPresent=${socket != null} '
+      'socketConnected=${socket?.connected ?? false} '
+      'sessionActive=${_diagnosticSessionActive ?? 'unknown'}',
+    );
+  }
+
   void dispose() {
-    disconnect();
+    _debugLog(
+      't=${socketDiagnosticTimestamp()} event=service_disposed '
+      'serviceId=$_diagnosticServiceId generation=$_sessionGeneration',
+    );
+    disconnect(
+      diagnosticReason: 'provider_dispose',
+      diagnosticSessionActive: _diagnosticSessionActive,
+    );
     unawaited(_results.close());
     unawaited(_statuses.close());
     unawaited(_protocolErrors.close());
@@ -321,14 +501,28 @@ class LobbySocketService {
   }
 
   void _attachListeners(LobbySocketConnection socket) {
+    final generation = _sessionGeneration;
     _onConnect = (_) {
+      if (!identical(_socket, socket) || generation != _sessionGeneration) {
+        return;
+      }
+      if (_networkSuspended) {
+        _connectionStarted = false;
+        socket.disconnect();
+        return;
+      }
       _connectionStarted = true;
-      _debugLog('connected');
+      _lifecycleLog('event=namespace_connect');
       _watchDeskRooms(socket);
       _statuses.add(const LobbySocketStatus(connected: true));
     };
     _onDisconnect = (reason) {
-      _debugLog('disconnected reason=${_safeLogText(_errorMessage(reason))}');
+      _lifecycleLog(
+        'event=disconnect reason=${_safeLogText(_errorMessage(reason))}',
+      );
+      if (!identical(_socket, socket) || generation != _sessionGeneration) {
+        return;
+      }
       if (reason?.toString() == 'io client disconnect') {
         _statuses.add(const LobbySocketStatus(connected: false));
         return;
@@ -343,6 +537,7 @@ class LobbySocketService {
         _connectionStarted = false;
         scheduleMicrotask(() {
           if (identical(_socket, socket) &&
+              generation == _sessionGeneration &&
               !_socket!.connected &&
               !_connectionStarted) {
             _connectionStarted = true;
@@ -352,6 +547,11 @@ class LobbySocketService {
       }
     };
     _onConnectError = (error) {
+      if (!identical(_socket, socket) ||
+          generation != _sessionGeneration ||
+          _networkSuspended) {
+        return;
+      }
       _connectionStarted = false;
       final tokenReadError = _tokenReadError;
       _tokenReadError = null;
@@ -360,13 +560,19 @@ class LobbySocketService {
           : 'Unable to retrieve session credentials';
       final authenticationFailed =
           tokenReadError != null || _isAuthenticationError(message);
-      _debugLog(
-        'connect_error type=${error.runtimeType} '
+      _lifecycleLog(
+        'event=connect_error type=${error.runtimeType} '
         'authenticationRejected=$authenticationFailed '
         'message=${_safeLogText(message)}',
       );
       if (authenticationFailed) {
-        _stopAfterAuthenticationFailure(socket);
+        _stopAfterAuthenticationFailure(
+          socket,
+          reason: tokenReadError == null
+              ? 'connect_error_message'
+              : 'token_read_error',
+          errorType: error.runtimeType.toString(),
+        );
       }
       _statuses.add(
         LobbySocketStatus(
@@ -377,6 +583,11 @@ class LobbySocketService {
       );
     };
     _onAny = (event, payload) {
+      if (!identical(_socket, socket) ||
+          generation != _sessionGeneration ||
+          _networkSuspended) {
+        return;
+      }
       if (event == 'member_balance:change') {
         _emitBalance(payload);
         return;
@@ -459,7 +670,7 @@ class LobbySocketService {
       'reconnect_failed',
     ]) {
       void handler(dynamic value) {
-        _debugLog(
+        _lifecycleLog(
           'manager event=$event '
           'details=${_safeLogText(_errorMessage(value))}',
         );
@@ -470,10 +681,32 @@ class LobbySocketService {
     }
   }
 
-  void _stopAfterAuthenticationFailure(LobbySocketConnection socket) {
+  void _stopAfterAuthenticationFailure(
+    LobbySocketConnection socket, {
+    required String reason,
+    required String errorType,
+  }) {
     if (!identical(_socket, socket)) return;
+    final currentSocket = _socket;
+    final wrapperId = socket is _SocketIoConnection
+        ? socket.socketWrapperId
+        : 'custom';
+    final anotherConnectionAttemptActive =
+        _socketCreationPending ||
+        (_socket != null && !identical(_socket, socket));
+    _debugLog(
+      't=${socketDiagnosticTimestamp()} event=auth_failure_invalidation '
+      'serviceId=$_diagnosticServiceId socketWrapperId=$wrapperId '
+      'reason=$reason '
+      'errorType=$errorType previousGeneration=$_sessionGeneration '
+      'socketPresent=${currentSocket != null} '
+      'socketConnected=${currentSocket?.connected ?? false} '
+      'anotherConnectionAttemptActive=$anotherConnectionAttemptActive '
+      'socketCreationPending=$_socketCreationPending '
+      'sessionActive=${_diagnosticSessionActive ?? 'unknown'}',
+    );
     _authenticationBlocked = true;
-    _sessionGeneration++;
+    _advanceSessionGeneration(reason: 'auth_failure_$reason', socket: socket);
     _detachListeners(socket);
     _socket = null;
     _token = null;
@@ -566,15 +799,120 @@ class LobbySocketService {
 }
 
 class _SocketIoConnection implements LobbySocketConnection {
-  _SocketIoConnection(this._socket);
+  _SocketIoConnection(this._socket)
+    : socketWrapperId = ++_nextLobbySocketWrapperId {
+    _socket.on('connect', (_) {
+      _namespaceId = _socket.id;
+    });
+    _socket.io.on('reconnect_attempt', (_) {
+      scheduleMicrotask(_watchEngine);
+    });
+  }
 
   final socket_io.Socket _socket;
+  final int socketWrapperId;
+  Object? _watchedEngine;
+  int? socketAttemptId;
+  int? serviceId;
+  int? serviceAttempt;
+  String? creationReason;
+  int? _engineInstanceId;
+  int _engineAttempt = 0;
+  String? _engineSid;
+  String? _namespaceId;
+  String? _transport;
+  String? _closeReason;
+  String? _closeDesc;
+  bool _connectPacketAwaitingFlush = false;
+
+  String get diagnosticContext =>
+      'serviceId=${serviceId ?? '-'} socketWrapperId=$socketWrapperId '
+      'attemptId=${socketAttemptId ?? '-'} '
+      'serviceAttempt=${serviceAttempt ?? '-'} '
+      'engineId=${_engineInstanceId ?? '-'} '
+      'engineAttempt=$_engineAttempt '
+      'engineSid=${_engineSid ?? '-'} '
+      'namespaceSocketId=${_namespaceId ?? '-'} '
+      'transport=${_transport ?? '-'} '
+      'closeReason=${_closeReason ?? '-'} '
+      'closeDesc=${_closeDesc ?? '-'}';
 
   @override
   bool get connected => _socket.connected;
 
   @override
-  void connect() => _socket.connect();
+  void connect() {
+    _socket.connect();
+    _watchEngine();
+  }
+
+  void _watchEngine() {
+    final engine = _socket.io.engine;
+    if (engine == null || identical(engine, _watchedEngine)) return;
+    _watchedEngine = engine;
+    _engineInstanceId = ++_nextLobbyEngineInstanceId;
+    _engineAttempt++;
+    _connectPacketAwaitingFlush = false;
+    _engineSid = null;
+    _namespaceId = null;
+    _transport = null;
+    _closeReason = null;
+    _closeDesc = null;
+    engine.on('handshake', (data) {
+      if (data is Map && data['sid'] != null) {
+        _engineSid = data['sid'].toString();
+      }
+      _transport = engine.transport?.name?.toString();
+    });
+    engine.on('open', (_) {
+      _transport = engine.transport?.name?.toString() ?? _transport;
+      _diagnosticLog('event=engine_open');
+    });
+    engine.on('packetCreate', (packet) {
+      if (!_isSocketIoConnectEnginePacket(packet)) return;
+      _connectPacketAwaitingFlush = true;
+      _diagnosticLog(
+        'event=connect_packet_created_local eioPacketType=message',
+      );
+    });
+    engine.on('flush', (_) {
+      if (!_connectPacketAwaitingFlush) return;
+      _connectPacketAwaitingFlush = false;
+      _diagnosticLog(
+        'event=connect_packet_submitted_to_transport source=engine_flush',
+      );
+    });
+    engine.on('close', (data) {
+      if (data is Map) {
+        _closeReason = data['reason']?.toString();
+        _closeDesc = _closeDetail(data['desc']);
+      } else {
+        _closeReason = data?.toString();
+        _closeDesc = '-';
+      }
+      _transport = engine.transport?.name?.toString() ?? _transport;
+    });
+  }
+
+  void _diagnosticLog(String event) {
+    _debugLog('t=${socketDiagnosticTimestamp()} $diagnosticContext $event');
+  }
+
+  String _closeDetail(Object? description) {
+    if (description == null) return '-';
+    if (description is Map) {
+      final parts = [
+        description['code'],
+        description['type'],
+        description['message'],
+        description['error'],
+      ].where((part) => part != null).map((part) => part.toString());
+      final text = parts.join(' ');
+      return text.isEmpty ? '-' : _safeLogText(text);
+    }
+    final text = _safeLogText(description.toString());
+    return text.isEmpty ? '-' : text;
+  }
 
   @override
   void disconnect() => _socket.disconnect();
@@ -624,6 +962,7 @@ Map<String, dynamic> socketOptions(
   bool allowBearerAuth = true,
   bool Function()? isSessionCurrent,
   void Function(Object error)? onTokenReadError,
+  LobbySocketAuthDiagnostic? onAuthDiagnostic,
 }) {
   final builder = socket_io.OptionBuilder()
     ..setPath('/socket.io')
@@ -634,6 +973,7 @@ Map<String, dynamic> socketOptions(
     ..setReconnectionDelayMax(3000)
     ..enableWithCredentials()
     ..enableReconnection()
+    ..enableForceNew()
     ..disableAutoConnect();
 
   if (tokenProvider == null) {
@@ -644,21 +984,85 @@ Map<String, dynamic> socketOptions(
     });
   } else {
     builder.setAuthFn((callback) {
+      final stopwatch = Stopwatch()..start();
+      void logAuth(
+        String event, {
+        bool? tokenPresent,
+        bool? sessionCurrent,
+        String? detail,
+      }) {
+        onAuthDiagnostic?.call(
+          event,
+          elapsedMs: stopwatch.elapsedMilliseconds,
+          tokenPresent: tokenPresent,
+          sessionCurrent: sessionCurrent,
+          detail: detail,
+        );
+      }
+
+      logAuth('event=auth_callback_start');
       unawaited(() async {
+        logAuth('event=token_read_start');
+        final pendingTimer = Timer(const Duration(seconds: 20), () {
+          logAuth('event=token_read_pending');
+        });
         try {
           final latestToken = await tokenProvider();
-          if (isSessionCurrent != null && !isSessionCurrent()) return;
+          pendingTimer.cancel();
           final normalizedToken = latestToken?.trim() ?? '';
+          final tokenPresent =
+              normalizedToken.isNotEmpty &&
+              normalizedToken != AppConstants.cookieSessionMarker;
+          final sessionCurrent = isSessionCurrent == null || isSessionCurrent();
+          logAuth(
+            'event=token_read_complete',
+            tokenPresent: tokenPresent,
+            sessionCurrent: sessionCurrent,
+          );
+          if (!sessionCurrent) {
+            logAuth(
+              'event=auth_callback_skipped',
+              tokenPresent: tokenPresent,
+              sessionCurrent: false,
+              detail: 'reason=session_generation_changed phase=token_read',
+            );
+            return;
+          }
+          logAuth(
+            'event=auth_callback_invoked',
+            tokenPresent: tokenPresent,
+            sessionCurrent: true,
+          );
           callback({
-            if (normalizedToken.isNotEmpty &&
-                normalizedToken != AppConstants.cookieSessionMarker &&
-                allowBearerAuth)
-              'token': normalizedToken,
+            if (tokenPresent && allowBearerAuth) 'token': normalizedToken,
             'audience': 'member',
           });
         } catch (error) {
-          if (isSessionCurrent != null && !isSessionCurrent()) return;
+          pendingTimer.cancel();
+          final sessionCurrent = isSessionCurrent == null || isSessionCurrent();
+          logAuth(
+            'event=auth_callback_error',
+            tokenPresent: false,
+            sessionCurrent: sessionCurrent,
+            detail: 'errorType=${error.runtimeType}',
+          );
+          if (!sessionCurrent) {
+            logAuth(
+              'event=auth_callback_skipped',
+              tokenPresent: false,
+              sessionCurrent: false,
+              detail:
+                  'reason=session_generation_changed phase=token_read_error',
+            );
+            return;
+          }
           onTokenReadError?.call(error);
+          logAuth(
+            'event=auth_callback_invoked',
+            tokenPresent: false,
+            sessionCurrent: true,
+            detail: 'reason=token_read_error',
+          );
           callback({'audience': 'member'});
         }
       }());
@@ -670,6 +1074,12 @@ Map<String, dynamic> socketOptions(
     options['extraHeaders'] = {'Cookie': cookieHeader};
   }
   return options;
+}
+
+bool _isSocketIoConnectEnginePacket(Object? packet) {
+  if (packet is! Map || packet['type'] != 'message') return false;
+  final data = packet['data'];
+  return data is String && data.startsWith('0');
 }
 
 String socketServerUrl(String apiBaseUrl) {
@@ -737,6 +1147,16 @@ int? _asInt(Object? value) {
   if (value is int) return value;
   if (value is num) return value.toInt();
   return int.tryParse(value?.toString() ?? '');
+}
+
+String socketDiagnosticTimestamp() {
+  final now = DateTime.now().toUtc();
+  String two(int value) => value.toString().padLeft(2, '0');
+  final milliseconds = now.millisecond.toString().padLeft(3, '0');
+  return '${now.year.toString().padLeft(4, '0')}-'
+      '${two(now.month)}-${two(now.day)}T'
+      '${two(now.hour)}:${two(now.minute)}:${two(now.second)}.'
+      '${milliseconds}Z';
 }
 
 void _debugLog(String message) {

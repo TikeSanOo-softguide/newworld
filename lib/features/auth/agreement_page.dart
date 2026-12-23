@@ -1,105 +1,343 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_theme.dart';
+import 'agreement_repository.dart';
 import 'auth_service.dart';
 
 /// Member site agreement shown after a successful returning login.
-class AgreementPage extends ConsumerWidget {
+class AgreementPage extends ConsumerStatefulWidget {
   const AgreementPage({super.key});
 
-  static const _paragraphs = [
-    '本公司是缅甸合法互联网交易机构，现提醒有意参与本公司所有游戏的客户，应注意其国家或居住地区的相关法律法规，如有问题应就相关问题寻求当地法律意见及/或其网站是否合法的责任。',
-    '本网站规则及声明',
-    '1. 为避免于本网站下注时之争议，请会员务必于进入网站前，详细阅读本网站所定的各项规则，客户一经进入游戏，即被视为已接受所有之规定。',
-    '2. 所有下注必须在"指定时间"内进行，若该局未开牌之前因故取消或终止则该之下注特视为无效，本网站应退回投注的所有金额。',
-    '3. 本网站在下注过程中，若出现任何错误或非故意之人为疏失，本网站将保留更改的权利，并以公布，不会另行通知各位会员。',
-    '4. 客户有责任确保自己的账户及资料的保密性，如果客户发现或怀疑自己的资料被盗用，请立即通知本网站或代理商，立即做密码变更之动作。',
-    '5. 每次登入时，客户都应该核对自己的账户余额，如果对余额有任何疑问，请立即通知本网站代理商。',
-    '6. 客户完成任何下注后，在"下注记录"内检查下注金额及派彩结果及派彩结果有异议请及时通本网站或代理商。',
-    '7. 客户若不能提供充分的数据，其账户内一切数据或历史数据，以本公司数据库中的数据为准。',
-    '8. 若遇发牌时发生人为错误，现场经理将依国际惯例公平公正处理。',
-    '9. 恶意透过本网站漏洞，或使用外挂程序，或擅自修改取得之不当账目，经查证属实者，本网站将立即关闭该用户之账户，及所有账目将不予计算。',
-    '10. 本公司只受理会员在三日内提出之投诉，逾期将不予受理，本公司不接受任何代他人的诉之投诉。',
-    '11. 本网站如被"黑客入侵"或"电脑病毒感染"而导致之问题，处理及安排之权利归于本公司。',
-    '12. 本网投系统设定会员长时间没有投注，逾时将被自动注销。',
-    '13. 本网站对每一局结果之处理保留最终决定之权利。',
-  ];
+  @override
+  ConsumerState<AgreementPage> createState() => _AgreementPageState();
+}
 
-  Future<void> _reject(BuildContext context, WidgetRef ref) async {
-    await ref.read(authServiceProvider).logout();
-    if (context.mounted) context.go(AppRoutes.login);
+class _AgreementPageState extends ConsumerState<AgreementPage> {
+  static const String _headerAsset = 'assets/images/agreement_header.png';
+  static const String _backgroundAsset = 'assets/images/loading_bg.png';
+
+  final ScrollController _scrollController = ScrollController();
+  bool _rejecting = false;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _reject() async {
+    if (_rejecting) return;
+    setState(() => _rejecting = true);
+    try {
+      await ref.read(authServiceProvider).logout();
+    } finally {
+      if (mounted) {
+        context.go(AppRoutes.login);
+      }
+    }
+  }
+
+  void _agree() {
+    if (_rejecting) return;
+    context.go('${AppRoutes.lobby}?notice=1');
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return GoldenDarkBackground(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-        child: Column(
-          children: [
-            const Text(
-              '网站规则及声明',
-              style: TextStyle(
-                color: CasinoColors.gold,
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1,
+  Widget build(BuildContext context) {
+    final agreementAsync = ref.watch(agreementContentProvider);
+    final title = agreementAsync.maybeWhen(
+      data: (content) => content.title,
+      orElse: () => AgreementContent.defaultTitle,
+    );
+    final canAgree = agreementAsync.maybeWhen(
+      data: (content) => !content.isEmpty,
+      orElse: () => false,
+    );
+
+    final screenSize = MediaQuery.sizeOf(context);
+    final screenWidth = screenSize.width;
+    final screenHeight = screenSize.height;
+    final isTablet = screenWidth >= 600;
+    final headerWidth = (screenWidth * 0.85).clamp(240.0, 680.0);
+    final textBoxWidth = (screenWidth * 0.76).clamp(210.0, 608.0);
+    final buttonWidth = (screenWidth * 0.20).clamp(72.0, 160.0);
+    final buttonHeight = (screenHeight * 0.05).clamp(36.0, 52.0);
+    final buttonGap = (screenWidth * 0.09).clamp(20.0, 64.0);
+    final buttonTopGap = (screenHeight * 0.046).clamp(16.0, 40.0);
+
+    return PopScope(
+      canPop: false,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Brightness.light,
+          systemNavigationBarColor: Color(0xFF0A0A0A),
+          systemNavigationBarIconBrightness: Brightness.light,
+        ),
+        child: Scaffold(
+          backgroundColor: const Color(0xFF0A0A0A),
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.asset(
+                _backgroundAsset,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) =>
+                    const ColoredBox(color: Color(0xFF0B0B0B)),
               ),
-            ),
-            const SizedBox(height: 14),
-            Expanded(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0x66C6A15B)),
-                  color: const Color(0x66140F0A),
-                ),
-                child: ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                  itemCount: _paragraphs.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    return Text(
-                      _paragraphs[index],
-                      style: const TextStyle(
-                        color: Color(0xFFF4E7C3),
-                        fontSize: 14,
-                        height: 1.45,
+              SafeArea(
+                child: LayoutBuilder(
+                  builder: (context, safeConstraints) {
+                    final modalHeight = (screenHeight * 0.80).clamp(
+                      0.0,
+                      safeConstraints.maxHeight,
+                    );
+                    // agreement_header.png is 2172x724 (3:1) with
+                    // transparent margins above/below the banner.
+                    final headerHeight = headerWidth / 3;
+                    final cardTopOffset = headerHeight * 0.46;
+                    final cardTopContentPadding =
+                        (headerHeight * 0.10).clamp(12.0, 22.0);
+
+                    return Center(
+                      child: SizedBox(
+                        width: headerWidth,
+                        height: modalHeight,
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                alignment: Alignment.topCenter,
+                                children: [
+                                  Positioned(
+                                    top: cardTopOffset,
+                                    bottom: 0,
+                                    width: textBoxWidth,
+                                    child: _AgreementPanel(
+                                      agreementAsync: agreementAsync,
+                                      scrollController: _scrollController,
+                                      isTablet: isTablet,
+                                      topContentPadding: cardTopContentPadding,
+                                      onRetry: () => ref.invalidate(
+                                        agreementContentProvider,
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    top: 0,
+                                    width: headerWidth,
+                                    height: headerHeight,
+                                    child: IgnorePointer(
+                                      child: Semantics(
+                                        label: title,
+                                        image: true,
+                                        child: Image.asset(
+                                          _headerAsset,
+                                          fit: BoxFit.fitWidth,
+                                          alignment: Alignment.topCenter,
+                                          errorBuilder: (_, _, _) => Center(
+                                            child: Text(
+                                              title,
+                                              style: TextStyle(
+                                                color: const Color(0xFFF6E2A0),
+                                                fontSize: isTablet ? 22 : 18,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: 2,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(height: buttonTopGap),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                _AgreementActionButton(
+                                  label: '同意',
+                                  gradientColors: const [
+                                    Color(0xFFEF5350),
+                                    Color(0xFFD32F2F),
+                                    Color(0xFFB71C1C),
+                                    Color(0xFF8E1111),
+                                  ],
+                                  borderColor: const Color(0x88FF8A80),
+                                  shadowColor: const Color(0x99000000),
+                                  enabled: canAgree && !_rejecting,
+                                  isTablet: isTablet,
+                                  width: buttonWidth,
+                                  height: buttonHeight,
+                                  onPressed: _agree,
+                                ),
+                                SizedBox(width: buttonGap),
+                                _AgreementActionButton(
+                                  label: '拒绝',
+                                  gradientColors: const [
+                                    Color(0xFFE0E0E0),
+                                    Color(0xFFB4B4B4),
+                                    Color(0xFF8A8A8A),
+                                    Color(0xFF6B6B6B),
+                                  ],
+                                  borderColor: const Color(0x88EEEEEE),
+                                  shadowColor: const Color(0x99000000),
+                                  enabled: !_rejecting,
+                                  isTablet: isTablet,
+                                  width: buttonWidth,
+                                  height: buttonHeight,
+                                  onPressed: _reject,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   },
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AgreementPanel extends StatelessWidget {
+  const _AgreementPanel({
+    required this.agreementAsync,
+    required this.scrollController,
+    required this.isTablet,
+    required this.topContentPadding,
+    required this.onRetry,
+  });
+
+  final AsyncValue<AgreementContent> agreementAsync;
+  final ScrollController scrollController;
+  final bool isTablet;
+  final double topContentPadding;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0x78323232),
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(
+          color: const Color(0x26FFFFFF),
+          width: 0.8,
+        ),
+      ),
+      child: agreementAsync.when(
+        loading: () => Padding(
+          padding: EdgeInsets.only(top: topContentPadding),
+          child: const Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                _AgreementButton(
-                  label: '同意',
-                  colors: const [
-                    Color(0xFFE53935),
-                    Color(0xFFC62828),
-                    Color(0xFFB71C1C),
-                  ],
-                  foreground: Colors.white,
-                  onPressed: () => context.go('${AppRoutes.lobby}?notice=1'),
-                ),
-                const SizedBox(width: 28),
-                _AgreementButton(
-                  label: '拒绝',
-                  colors: const [
-                    Color(0xFFE0E0E0),
-                    Color(0xFFBDBDBD),
-                    Color(0xFF9E9E9E),
-                  ],
-                  foreground: const Color(0xFF2A2A2A),
-                  onPressed: () => _reject(context, ref),
+                CircularProgressIndicator(color: CasinoColors.gold),
+                SizedBox(height: 12),
+                Text(
+                  '正在加载协议条款...',
+                  style: TextStyle(color: Colors.white70, fontSize: 14),
                 ),
               ],
+            ),
+          ),
+        ),
+        error: (_, _) => Padding(
+          padding: EdgeInsets.only(top: topContentPadding),
+          child: _AgreementStatusMessage(
+            message: '协议内容加载失败，请检查网络后重试',
+            onRetry: onRetry,
+          ),
+        ),
+        data: (content) {
+          if (content.isEmpty) {
+            return Padding(
+              padding: EdgeInsets.only(top: topContentPadding),
+              child: _AgreementStatusMessage(
+                message: '暂无协议条款内容',
+                onRetry: onRetry,
+              ),
+            );
+          }
+          final textSize = isTablet ? 16.0 : 14.0;
+          final horizontalPadding = isTablet ? 24.0 : 16.0;
+
+          return Scrollbar(
+            controller: scrollController,
+            thumbVisibility: true,
+            child: ListView.separated(
+              controller: scrollController,
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                topContentPadding,
+                horizontalPadding,
+                isTablet ? 20.0 : 14.0,
+              ),
+              itemCount: content.clauses.length,
+              separatorBuilder: (_, _) => SizedBox(height: isTablet ? 8 : 6),
+              itemBuilder: (context, index) {
+                final clause = content.clauses[index];
+                return Text(
+                  clause.text,
+                  textAlign: TextAlign.left,
+                  style: TextStyle(
+                    color: const Color(0xFFE6E6E6),
+                    fontSize: textSize,
+                    height: 1.48,
+                  ),
+                );
+              },
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _AgreementStatusMessage extends StatelessWidget {
+  const _AgreementStatusMessage({
+    required this.message,
+    required this.onRetry,
+  });
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xFFE6E6E6), fontSize: 15),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton(
+              onPressed: onRetry,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: CasinoColors.gold,
+                side: const BorderSide(color: CasinoColors.gold),
+              ),
+              child: const Text('重新加载'),
             ),
           ],
         ),
@@ -108,43 +346,81 @@ class AgreementPage extends ConsumerWidget {
   }
 }
 
-class _AgreementButton extends StatelessWidget {
-  const _AgreementButton({
+class _AgreementActionButton extends StatelessWidget {
+  const _AgreementActionButton({
     required this.label,
-    required this.colors,
-    required this.foreground,
+    required this.gradientColors,
+    required this.borderColor,
+    required this.shadowColor,
+    required this.enabled,
+    required this.isTablet,
+    required this.width,
+    required this.height,
     required this.onPressed,
   });
 
   final String label;
-  final List<Color> colors;
-  final Color foreground;
+  final List<Color> gradientColors;
+  final Color borderColor;
+  final Color shadowColor;
+  final bool enabled;
+  final bool isTablet;
+  final double width;
+  final double height;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: colors,
-        ),
-      ),
-      child: TextButton(
-        onPressed: onPressed,
-        style: TextButton.styleFrom(
-          minimumSize: const Size(96, 36),
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          foregroundColor: foreground,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.45,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(3),
+          border: Border.all(color: borderColor, width: 0.9),
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: gradientColors,
           ),
+          boxShadow: [
+            BoxShadow(
+              color: shadowColor,
+              offset: const Offset(0, 2),
+              blurRadius: 6,
+            ),
+          ],
         ),
-        child: Text(
-          label,
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        child: SizedBox(
+          width: width,
+          height: height,
+          child: TextButton(
+            onPressed: enabled ? onPressed : null,
+            style: TextButton.styleFrom(
+              minimumSize: Size(width, height),
+              padding: EdgeInsets.zero,
+              foregroundColor: Colors.white,
+              disabledForegroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: isTablet ? 19 : 17,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 3,
+                shadows: const [
+                  Shadow(
+                    color: Color(0x88000000),
+                    offset: Offset(0, 1),
+                    blurRadius: 2,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

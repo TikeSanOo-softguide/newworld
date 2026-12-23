@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -23,12 +24,22 @@ class CameraSurface extends StatefulWidget {
     required this.soundEnabled,
     required this.onStatus,
     this.whep,
+    this.onSourceSize,
+    this.fit = BoxFit.contain,
   });
 
   final CameraPlayback playback;
   final bool soundEnabled;
   final ValueChanged<String?> onStatus;
   final MemberWhepPlayback? whep;
+
+  /// Decoded frame size from HLS ([VideoPlayer]) or WHEP (`videoWidth` /
+  /// `videoHeight`). Omitted while dimensions are unavailable.
+  final ValueChanged<Size>? onSourceSize;
+
+  /// Portrait uses [BoxFit.cover] so the picture fills the slot without
+  /// stretching. Landscape keeps the default [BoxFit.contain].
+  final BoxFit fit;
 
   @override
   State<CameraSurface> createState() => _CameraSurfaceState();
@@ -48,6 +59,7 @@ class _CameraSurfaceState extends State<CameraSurface>
   bool _frameFailed = false;
   bool _pictureVisible = false;
   String? _reported;
+  Size? _reportedSourceSize;
   String? _sessionUrl;
   String? _sessionToken;
   Timer? _retry;
@@ -76,6 +88,9 @@ class _CameraSurfaceState extends State<CameraSurface>
       } else {
         _applySound();
       }
+    }
+    if (oldWidget.fit != widget.fit) {
+      _applyFit();
     }
   }
 
@@ -124,6 +139,7 @@ class _CameraSurfaceState extends State<CameraSurface>
     _attemptOpen = false;
     _pictureVisible = false;
     _grant = null;
+    _reportedSourceSize = null;
     await _dropPlayers();
     if (!mounted || generation != _generation) return;
     switch (widget.playback.kind) {
@@ -182,6 +198,7 @@ class _CameraSurfaceState extends State<CameraSurface>
       await controller.setVolume(widget.soundEnabled ? 1 : 0);
       await controller.play();
       controller.addListener(() => _onHlsTick(generation, controller));
+      _reportSourceSize(controller.value.size);
       _markPlaying(generation);
       if (mounted) setState(() {});
     } catch (_) {
@@ -193,6 +210,9 @@ class _CameraSurfaceState extends State<CameraSurface>
 
   void _onHlsTick(int generation, VideoPlayerController controller) {
     if (generation != _generation || !identical(_video, controller)) return;
+    if (controller.value.isInitialized) {
+      _reportSourceSize(controller.value.size);
+    }
     if (!controller.value.hasError) return;
     _failAttempt(generation, _openHls);
   }
@@ -255,6 +275,7 @@ class _CameraSurfaceState extends State<CameraSurface>
           onPageFinished: (_) {
             if (!identical(_web, controller) || _frameFailed) return;
             if (whep) {
+              _applyFit();
               unawaited(_runJs('startOffer()'));
               return;
             }
@@ -305,6 +326,13 @@ class _CameraSurfaceState extends State<CameraSurface>
       case 'playing':
         _markPlaying(generation);
         _applySound();
+        _applyFit();
+      case 'sourceSize':
+        final width = (message['width'] as num?)?.toDouble();
+        final height = (message['height'] as num?)?.toDouble();
+        if (width != null && height != null) {
+          _reportSourceSize(Size(width, height));
+        }
       case 'failed':
         _failAttempt(generation, _openWhep);
       case 'offer':
@@ -382,12 +410,36 @@ class _CameraSurfaceState extends State<CameraSurface>
     if (mounted) setState(() {});
   }
 
+  void _reportSourceSize(Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    if (_reportedSourceSize == size) return;
+    _reportedSourceSize = size;
+    final notify = widget.onSourceSize;
+    if (notify == null) return;
+    final building =
+        WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks;
+    if (building) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _reportedSourceSize != size) return;
+        notify(size);
+      });
+      return;
+    }
+    notify(size);
+  }
+
   void _applySound() {
     final video = _video;
     if (video != null) {
       unawaited(video.setVolume(widget.soundEnabled ? 1 : 0));
     }
     unawaited(_runJs('setMuted(${widget.soundEnabled ? 'false' : 'true'})'));
+  }
+
+  void _applyFit() {
+    final mode = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    unawaited(_runJs("setObjectFit('$mode')"));
   }
 
   Future<void> _runJs(String source) async {
@@ -423,21 +475,64 @@ class _CameraSurfaceState extends State<CameraSurface>
     return Stack(
       fit: StackFit.expand,
       children: [
+        IgnorePointer(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.asset(
+                'assets/images/login_bg.png',
+                key: const ValueKey('video-background-image'),
+                fit: BoxFit.cover,
+              ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final logoSize = math.min(
+                    constraints.maxWidth * 0.42,
+                    constraints.maxHeight * 0.78,
+                  );
+                  return Center(
+                    child: SizedBox.square(
+                      dimension: logoSize,
+                      child: Image.asset(
+                        'assets/images/logo.png',
+                        key: const ValueKey('video-background-logo'),
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
         if (ready)
-          FittedBox(
-            fit: BoxFit.cover,
-            child: SizedBox(
-              width: video!.value.size.width,
-              height: video.value.size.height,
-              child: VideoPlayer(video),
+          Positioned.fill(
+            child: ClipRect(
+              child: ColoredBox(
+                color: Colors.black,
+                child: FittedBox(
+                  fit: widget.fit,
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: video!.value.size.width,
+                    height: video.value.size.height,
+                    child: VideoPlayer(video),
+                  ),
+                ),
+              ),
             ),
           ),
         if (_web != null)
-          Opacity(
-            opacity: _pictureVisible ? 1 : 0,
-            child: WebViewWidget(
-              key: ValueKey('camera-web-$_generation'),
-              controller: _web!,
+          Positioned.fill(
+            child: Opacity(
+              opacity: _pictureVisible ? 1 : 0,
+              child: ColoredBox(
+                color: Colors.black,
+                child: WebViewWidget(
+                  key: ValueKey('camera-web-$_generation'),
+                  controller: _web!,
+                ),
+              ),
             ),
           ),
       ],

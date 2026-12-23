@@ -16,9 +16,9 @@ const secondBigRoadColumns = 13;
 /// Detail-page bead cells retain the original 32:28 proportions.
 const listRoadCellHeightOverWidth = 28 / 32;
 
-/// Detail-page main roads use square cells so the 6-row boards retain more
-/// vertical space without changing their logical grid dimensions.
-const detailRoadCellHeightOverWidth = 1.0;
+/// Detail-page road cells keep the reference 54×64 proportions.
+/// Width comes from the available columns; height follows this ratio.
+const detailRoadCellHeightOverWidth = 64 / 54;
 
 /// Gap between the bead plate and the Big Road on the list page, as a
 /// fraction of one bead cell.
@@ -43,12 +43,17 @@ class RoadmapBoardSpacing {
     this.boardGapOverBeadCell = listRoadGapOverBeadCell,
     this.sectionGapOverBeadCell = 0,
     this.beadCellHeightOverWidth = listRoadCellHeightOverWidth,
+    this.fixedMargin,
   });
 
   final double marginOverBeadCell;
   final double boardGapOverBeadCell;
   final double sectionGapOverBeadCell;
   final double beadCellHeightOverWidth;
+
+  /// When set, the board inset is this many logical pixels instead of a
+  /// fraction of the bead cell. Lobby spacing leaves this unset.
+  final double? fixedMargin;
 
   static const detail = RoadmapBoardSpacing(
     marginOverBeadCell: detailBoardMarginOverBeadCell,
@@ -64,6 +69,13 @@ class RoadmapBoardSpacing {
   );
 
   double beadCellWidth(double width) {
+    final fixed = fixedMargin;
+    if (fixed != null) {
+      final units =
+          boardGapOverBeadCell + beadPlateColumns + bigRoadColumns / 2;
+      final available = width - fixed * 4;
+      return available <= 0 || units <= 0 ? 0.0 : available / units;
+    }
     final units =
         4 * marginOverBeadCell +
         boardGapOverBeadCell +
@@ -72,7 +84,8 @@ class RoadmapBoardSpacing {
     return width / units;
   }
 
-  double margin(double beadCellWidth) => marginOverBeadCell * beadCellWidth;
+  double margin(double beadCellWidth) =>
+      fixedMargin ?? marginOverBeadCell * beadCellWidth;
 
   double boardGap(double beadCellWidth) => boardGapOverBeadCell * beadCellWidth;
 

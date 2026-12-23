@@ -1,13 +1,36 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../../lobby/realtime/live_table_events.dart';
+import '../betting_chip_stack.dart';
 import '../baccarat_detail_models.dart';
 import '../detail_layout_breakpoints.dart';
 import 'live_card_overlay.dart';
 
-const _selectedChipFootprintFactor = (1 + 2 / 15) * 1.05 + 4 / 65;
+/// Selected chip paints a thin gold ring + soft glow outside [chipSide].
+/// Keep this tight so four item slots can show complete chips without a peek.
+const _selectedChipFootprintFactor = (1 + 2 / 15) * 1.05 + 2.5 / 65;
+const _selectedChipGlowOpacity = 0.48;
+const _selectedChipGlowBlurOverSize = 1.25 / 65;
+const _resultAnimationDelay = Duration(milliseconds: 50);
+const _resultAnimationDuration = Duration(milliseconds: 3500);
+const _websiteResultTravelDistance = 16 * 16.0;
+const _chipStackOverlap = 0.36;
+const _fallbackChipDenominations = [
+  1,
+  5,
+  10,
+  50,
+  100,
+  500,
+  1000,
+  5000,
+  10000,
+  50000,
+  100000,
+];
 
 class BaccaratBettingPanel extends StatelessWidget {
   const BaccaratBettingPanel({
@@ -41,8 +64,13 @@ class BaccaratBettingPanel extends StatelessWidget {
     this.cards,
     this.cardRevealAfter = cardRevealDelay,
     this.boardBanner,
+    this.resultOverlay,
     this.settlementMotion = const {},
+    this.settlementAmounts = const {},
     this.settlementFinished = const {},
+    this.settlementAnimationId = 0,
+    this.resultWinners = const {},
+    this.stackChipDenominations = const [],
   });
 
   final List<BaccaratResultOption> options;
@@ -61,7 +89,7 @@ class BaccaratBettingPanel extends StatelessWidget {
   final int? submittingResultId;
   final bool canceling;
   final ValueChanged<int> onSelectChip;
-  final bool Function(BaccaratResultOption) onPlaceBet;
+  final ValueChanged<BaccaratResultOption> onPlaceBet;
   final ValueChanged<BaccaratResultOption> onConfirmZone;
   final ValueChanged<BaccaratResultOption> onCancelZone;
   final VoidCallback onCancel;
@@ -79,8 +107,18 @@ class BaccaratBettingPanel extends StatelessWidget {
 
   /// Cross-desk result line drawn across the top of the blue board.
   final Widget? boardBanner;
+
+  /// Current-desk round result pill. Painted in a top-of-board safe slot so
+  /// it never covers dealt cards or the chip/action dock.
+  final Widget? resultOverlay;
   final Map<String, bool> settlementMotion;
+  final Map<String, num> settlementAmounts;
   final Set<String> settlementFinished;
+  final int settlementAnimationId;
+
+  /// Result keys that should flash on the board (member-site `flash-win`).
+  final Set<String> resultWinners;
+  final List<int> stackChipDenominations;
 
   @override
   Widget build(BuildContext context) {
@@ -88,83 +126,1271 @@ class BaccaratBettingPanel extends StatelessWidget {
     final optionsByKey = {for (final option in options) option.key: option};
     final allowCancelConfirmed =
         bettingOpen && secondsRemaining > 5 && confirmedBets.isNotEmpty;
-    return _BetChipFlightLayer(
-      key: ValueKey('bet-chip-flight-layer-$deskId-$longhu'),
-      builder: (context, flights) => LayoutBuilder(
-        builder: (context, constraints) {
-          final bounded = constraints.maxHeight.isFinite;
-          final width = constraints.maxWidth.isFinite
-              ? constraints.maxWidth
-              : 390.0;
-          final compact = width < detailCompactWidthBreakpoint;
-          final balanceHeight = bounded
-              ? constraints.maxHeight * (compact ? 0.14 : 0.180)
-              : 44.0;
-          final chipRowHeight = bounded
-              ? constraints.maxHeight * (compact ? 0.16 : 0.210)
-              : 58.0;
-          final actionButtonWidth = compact
-              ? (width * 0.186).clamp(68.0, 80.0).toDouble()
-              : (width * 0.19).clamp(90.0, 160.0).toDouble();
-          final boardRadius = width * (compact ? 0.04 : 0.026);
-          final boardInset = width * 0.012;
-          const panelBlue = Color(0xFF174767);
-          final boardGapTop = compact ? width * 0.04 : 0.0;
-          final boardGapBottom = compact ? width * 0.02 : 0.0;
-          final board = Padding(
-            padding: EdgeInsets.symmetric(horizontal: boardInset),
-            child: Container(
-              key: const ValueKey('baccarat-betting-board'),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: [
-                    Color(0xFF153D5B),
-                    Color(0xFF194B6C),
-                    Color(0xFF153D5B),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(boardRadius),
-              ),
-              foregroundDecoration: BoxDecoration(
-                border: Border.all(
-                  color: const Color(0xFF3FA7ED),
-                  width: (width * 0.003).clamp(1.2, 2.5),
-                ),
-                borderRadius: BorderRadius.circular(boardRadius),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(
-                  math.max(0, boardRadius - 2),
-                ),
-                clipBehavior: Clip.none,
-                child: LayoutBuilder(
-                  builder: (context, boardConstraints) => Stack(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bounded = constraints.maxHeight.isFinite;
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 390.0;
+        final compact = width < detailCompactWidthBreakpoint;
+        final stackDenominations = stackChipDenominations.isEmpty
+            ? (chipDenominations.isEmpty
+                  ? _fallbackChipDenominations
+                  : chipDenominations)
+            : stackChipDenominations;
+        final balanceHeight = detailBettingBalanceHeight(
+          panelWidth: width,
+          panelHeight: bounded ? constraints.maxHeight : 44.0,
+          bounded: bounded,
+        );
+        final chipRowHeight = detailBettingChipRowHeight(
+          panelWidth: width,
+          panelHeight: bounded ? constraints.maxHeight : 58.0,
+          bounded: bounded,
+        );
+        final actionButtonWidth = compact
+            ? (width * 0.205).clamp(76.0, 92.0).toDouble()
+            : (width * 0.19).clamp(96.0, 168.0).toDouble();
+        const boardRadius = 16.0;
+        final boardInset = detailBettingBoardInset(width);
+        final boardOuterWidth = detailBettingBoardOuterWidth(width);
+        final boardContentWidth = detailBettingBoardContentWidth(width);
+        const panelBlue = Color(0xFF174767);
+        final boardGapTop = detailBettingBoardGapTop(width);
+        final boardGapBottom = detailBettingBoardGapBottom(width);
+        final boardAvailableHeight = bounded
+            ? math.max(
+                0.0,
+                constraints.maxHeight -
+                    balanceHeight -
+                    boardGapTop -
+                    boardGapBottom -
+                    chipRowHeight,
+              )
+            : double.infinity;
+        final boardHeight = detailBettingBoardHeight(
+          panelWidth: width,
+          availableHeight: boardAvailableHeight,
+        );
+        // Keep settlement travel inside the aspect-capped board so chips still
+        // pass dealt cards instead of flying into the unused slack below.
+        final resultTravelDistance = bounded
+            ? math.min(
+                _websiteResultTravelDistance,
+                math.max(boardHeight * 0.72, constraints.maxHeight * 0.28),
+              )
+            : _websiteResultTravelDistance;
+        final boardSlack = bounded
+            ? math.max(
+                0.0,
+                constraints.maxHeight -
+                    balanceHeight -
+                    boardGapTop -
+                    boardHeight -
+                    boardGapBottom -
+                    chipRowHeight,
+              )
+            : 0.0;
+        final boardSlackAbove = bounded
+            ? detailBettingBoardSlackAbove(
+                panelWidth: width,
+                gapTop: boardGapTop,
+                slack: boardSlack,
+              )
+            : 0.0;
+        final boardSideInset =
+            boardInset +
+            math.max(0.0, (boardOuterWidth - boardContentWidth) / 2);
+        final board = Padding(
+          padding: EdgeInsets.symmetric(horizontal: boardSideInset),
+          child: Container(
+            key: const ValueKey('baccarat-betting-board'),
+            width: boardContentWidth,
+            decoration: BoxDecoration(
+              color: const Color(0xFF16425E),
+              borderRadius: BorderRadius.circular(boardRadius),
+            ),
+            foregroundDecoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFF2C88C4), width: 2.0),
+              borderRadius: BorderRadius.circular(boardRadius),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(boardRadius),
+              clipBehavior: Clip.antiAlias,
+              child: LayoutBuilder(
+                builder: (context, boardConstraints) {
+                  // Full board height so cards can dock to the 50% zone divider.
+                  // No ClipRect — 3rd card must paint over the upper zone line
+                  // into 闲对/庄对 without being cropped.
+                  final cardOverlay = Positioned(
+                    key: const ValueKey('baccarat-card-overlay'),
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: KeyedSubtree(
+                      key: const ValueKey('baccarat-card-dealing-area'),
+                      child: LiveCardOverlay(
+                        snapshot: cards,
+                        longhu: longhu,
+                        revealAfter: cardRevealAfter,
+                      ),
+                    ),
+                  );
+                  return Stack(
+                    key: const ValueKey('baccarat-board-stack'),
                     fit: StackFit.expand,
                     clipBehavior: Clip.none,
                     children: [
-                      longhu
-                          ? _longhuBoard(optionsByKey, compact, flights)
-                          : _referenceBaccaratBoard(
-                              optionsByKey,
-                              compact,
-                              flights,
-                            ),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: boardConstraints.maxHeight * 0.9,
-                        child: ClipRect(
-                          key: const ValueKey('baccarat-card-dealing-area'),
-                          child: LiveCardOverlay(
-                            snapshot: cards,
-                            longhu: longhu,
-                            revealAfter: cardRevealAfter,
+                      // Zones first so board lines stay under dealt cards. Coin
+                      // stacks still show through the transparent card layer.
+                      KeyedSubtree(
+                        key: const ValueKey('baccarat-betting-zones'),
+                        child: _BoardResultWinners(
+                          winners: resultWinners,
+                          child: CustomPaint(
+                            painter: _BettingBoardGridPainter(longhu: longhu),
+                            child: longhu
+                                ? _longhuBoard(
+                                    optionsByKey,
+                                    compact,
+                                    stackDenominations,
+                                    resultTravelDistance,
+                                  )
+                                : Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Expanded(
+                                        flex: 29,
+                                        child: Column(
+                                          children: [
+                                            Expanded(
+                                              flex: 1,
+                                              child: _BetZone(
+                                                compact: compact,
+                                                option:
+                                                    optionsByKey['playerPair'],
+                                                label:
+                                                    optionsByKey['playerPair']
+                                                        ?.name ??
+                                                    '',
+                                                color: const Color(0xFF3B91C7),
+                                                confirmed:
+                                                    confirmedBets['playerPair']
+                                                        ?.amount ??
+                                                    0,
+                                                pending:
+                                                    pendingBets[optionsByKey['playerPair']
+                                                        ?.id] ??
+                                                    0,
+                                                poolAmount: _poolAmount(
+                                                  optionsByKey['playerPair'],
+                                                  poolTotals,
+                                                ),
+                                                chipDenominations:
+                                                    stackDenominations,
+                                                settlementAmount:
+                                                    settlementAmounts['playerPair'],
+                                                settlementMotion:
+                                                    settlementMotion['playerPair'],
+                                                settlementFinished:
+                                                    settlementFinished.contains(
+                                                      'playerPair',
+                                                    ),
+                                                settlementAnimationId:
+                                                    settlementAnimationId,
+                                                settlementTravelDistance:
+                                                    resultTravelDistance,
+                                                enabled: bettingOpen,
+                                                submitting:
+                                                    submittingResultId ==
+                                                    optionsByKey['playerPair']
+                                                        ?.id,
+                                                onTap: () {
+                                                  final option =
+                                                      optionsByKey['playerPair'];
+                                                  if (option != null) {
+                                                    onPlaceBet(option);
+                                                  }
+                                                },
+                                                onConfirm: () {
+                                                  final option =
+                                                      optionsByKey['playerPair'];
+                                                  if (option != null) {
+                                                    onConfirmZone(option);
+                                                  }
+                                                },
+                                                onCancelStage: () {
+                                                  final option =
+                                                      optionsByKey['playerPair'];
+                                                  if (option != null) {
+                                                    onCancelZone(option);
+                                                  }
+                                                },
+                                              ),
+                                            ),
+                                            Expanded(
+                                              flex: 2,
+                                              child: _BetZone(
+                                                compact: compact,
+                                                option: optionsByKey['player'],
+                                                label:
+                                                    optionsByKey['player']
+                                                        ?.name ??
+                                                    '',
+                                                color: const Color(0xFF3B91C7),
+                                                confirmed:
+                                                    confirmedBets['player']
+                                                        ?.amount ??
+                                                    0,
+                                                pending:
+                                                    pendingBets[optionsByKey['player']
+                                                        ?.id] ??
+                                                    0,
+                                                poolAmount: _poolAmount(
+                                                  optionsByKey['player'],
+                                                  poolTotals,
+                                                ),
+                                                chipDenominations:
+                                                    stackDenominations,
+                                                settlementAmount:
+                                                    settlementAmounts['player'],
+                                                settlementMotion:
+                                                    settlementMotion['player'],
+                                                settlementFinished:
+                                                    settlementFinished.contains(
+                                                      'player',
+                                                    ),
+                                                settlementAnimationId:
+                                                    settlementAnimationId,
+                                                settlementTravelDistance:
+                                                    resultTravelDistance,
+                                                enabled: bettingOpen,
+                                                submitting:
+                                                    submittingResultId ==
+                                                    optionsByKey['player']?.id,
+                                                onTap: () {
+                                                  final option =
+                                                      optionsByKey['player'];
+                                                  if (option != null) {
+                                                    onPlaceBet(option);
+                                                  }
+                                                },
+                                                onConfirm: () {
+                                                  final option =
+                                                      optionsByKey['player'];
+                                                  if (option != null) {
+                                                    onConfirmZone(option);
+                                                  }
+                                                },
+                                                onCancelStage: () {
+                                                  final option =
+                                                      optionsByKey['player'];
+                                                  if (option != null) {
+                                                    onCancelZone(option);
+                                                  }
+                                                },
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Expanded(
+                                        flex: 42,
+                                        child: Column(
+                                          children: [
+                                            Expanded(
+                                              flex: 1,
+                                              child: Row(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.stretch,
+                                                children: [
+                                                  Expanded(
+                                                    child: LayoutBuilder(
+                                                      builder: (context, groupBounds) {
+                                                        final bettingZoneTop =
+                                                            groupBounds
+                                                                .maxHeight *
+                                                            0.32;
+                                                        final contentColor =
+                                                            bettingOpen
+                                                            ? const Color(
+                                                                0xFF57AFC8,
+                                                              )
+                                                            : const Color(
+                                                                0xFF57AFC8,
+                                                              ).withValues(
+                                                                alpha: 0.55,
+                                                              );
+                                                        final title =
+                                                            optionsByKey['lucky7Two']
+                                                                ?.name ??
+                                                            optionsByKey['lucky7Three']
+                                                                ?.name ??
+                                                            '';
+                                                        final firstOption =
+                                                            optionsByKey['lucky7Two'];
+                                                        final secondOption =
+                                                            optionsByKey['lucky7Three'];
+                                                        final flashLucky7 =
+                                                            resultZoneWins(
+                                                              'lucky7Two',
+                                                              resultWinners,
+                                                            );
+                                                        final titleSize = math.min(
+                                                          compact ? 24.0 : 36.0,
+                                                          math.min(
+                                                            groupBounds
+                                                                    .maxWidth *
+                                                                0.32,
+                                                            groupBounds
+                                                                    .maxHeight *
+                                                                0.28,
+                                                          ),
+                                                        );
+                                                        final oddsSize = math.min(
+                                                          compact ? 18.0 : 28.0,
+                                                          math.min(
+                                                            groupBounds
+                                                                    .maxWidth *
+                                                                0.18,
+                                                            groupBounds
+                                                                    .maxHeight *
+                                                                0.22,
+                                                          ),
+                                                        );
+                                                        return Stack(
+                                                          key: const ValueKey(
+                                                            'baccarat-lucky7-group',
+                                                          ),
+                                                          children: [
+                                                            Positioned.fill(
+                                                              top:
+                                                                  bettingZoneTop,
+                                                              child: Row(
+                                                                children: [
+                                                                  Expanded(
+                                                                    child: _BetZone(
+                                                                      compact:
+                                                                          compact,
+                                                                      option:
+                                                                          optionsByKey['lucky7Two'],
+                                                                      label: '',
+                                                                      showOdds:
+                                                                          false,
+                                                                      color: const Color(
+                                                                        0xFF57AFC8,
+                                                                      ),
+                                                                      confirmed:
+                                                                          confirmedBets['lucky7Two']
+                                                                              ?.amount ??
+                                                                          0,
+                                                                      pending:
+                                                                          pendingBets[optionsByKey['lucky7Two']
+                                                                              ?.id] ??
+                                                                          0,
+                                                                      poolAmount: _poolAmount(
+                                                                        optionsByKey['lucky7Two'],
+                                                                        poolTotals,
+                                                                      ),
+                                                                      chipDenominations:
+                                                                          stackDenominations,
+                                                                      settlementAmount:
+                                                                          settlementAmounts['lucky7Two'],
+                                                                      settlementMotion:
+                                                                          settlementMotion['lucky7Two'],
+                                                                      settlementFinished:
+                                                                          settlementFinished
+                                                                              .contains(
+                                                                                'lucky7Two',
+                                                                              ),
+                                                                      settlementAnimationId:
+                                                                          settlementAnimationId,
+                                                                      settlementTravelDistance:
+                                                                          resultTravelDistance,
+                                                                      enabled:
+                                                                          bettingOpen,
+                                                                      submitting:
+                                                                          submittingResultId ==
+                                                                          optionsByKey['lucky7Two']
+                                                                              ?.id,
+                                                                      onTap: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky7Two'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onPlaceBet(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onConfirm: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky7Two'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onConfirmZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onCancelStage: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky7Two'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onCancelZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                    ),
+                                                                  ),
+                                                                  Expanded(
+                                                                    child: _BetZone(
+                                                                      compact:
+                                                                          compact,
+                                                                      option:
+                                                                          optionsByKey['lucky7Three'],
+                                                                      label: '',
+                                                                      showOdds:
+                                                                          false,
+                                                                      color: const Color(
+                                                                        0xFF57AFC8,
+                                                                      ),
+                                                                      confirmed:
+                                                                          confirmedBets['lucky7Three']
+                                                                              ?.amount ??
+                                                                          0,
+                                                                      pending:
+                                                                          pendingBets[optionsByKey['lucky7Three']
+                                                                              ?.id] ??
+                                                                          0,
+                                                                      poolAmount: _poolAmount(
+                                                                        optionsByKey['lucky7Three'],
+                                                                        poolTotals,
+                                                                      ),
+                                                                      chipDenominations:
+                                                                          stackDenominations,
+                                                                      settlementAmount:
+                                                                          settlementAmounts['lucky7Three'],
+                                                                      settlementMotion:
+                                                                          settlementMotion['lucky7Three'],
+                                                                      settlementFinished:
+                                                                          settlementFinished
+                                                                              .contains(
+                                                                                'lucky7Three',
+                                                                              ),
+                                                                      settlementAnimationId:
+                                                                          settlementAnimationId,
+                                                                      settlementTravelDistance:
+                                                                          resultTravelDistance,
+                                                                      enabled:
+                                                                          bettingOpen,
+                                                                      submitting:
+                                                                          submittingResultId ==
+                                                                          optionsByKey['lucky7Three']
+                                                                              ?.id,
+                                                                      onTap: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky7Three'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onPlaceBet(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onConfirm: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky7Three'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onConfirmZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onCancelStage: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky7Three'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onCancelZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                    ),
+                                                                  ),
+                                                                ],
+                                                              ),
+                                                            ),
+                                                            Center(
+                                                              child: FittedBox(
+                                                                fit: BoxFit
+                                                                    .scaleDown,
+                                                                child: Column(
+                                                                  mainAxisSize:
+                                                                      MainAxisSize
+                                                                          .min,
+                                                                  children: [
+                                                                    _BrightResultLabel(
+                                                                      text:
+                                                                          title,
+                                                                      color:
+                                                                          contentColor,
+                                                                      size:
+                                                                          titleSize,
+                                                                      flash:
+                                                                          flashLucky7,
+                                                                    ),
+                                                                    SizedBox(
+                                                                      height:
+                                                                          compact
+                                                                          ? 2
+                                                                          : 4,
+                                                                    ),
+                                                                    Row(
+                                                                      mainAxisSize:
+                                                                          MainAxisSize
+                                                                              .min,
+                                                                      children: [
+                                                                        if (firstOption !=
+                                                                            null)
+                                                                          GestureDetector(
+                                                                            key: const ValueKey(
+                                                                              'lucky7-two-odds',
+                                                                            ),
+                                                                            behavior:
+                                                                                HitTestBehavior.opaque,
+                                                                            onTap:
+                                                                                bettingOpen
+                                                                                ? () => onPlaceBet(firstOption)
+                                                                                : null,
+                                                                            child: Text(
+                                                                              '1:${_formatOdds(firstOption.ratio)}',
+                                                                              style: TextStyle(
+                                                                                color: contentColor,
+                                                                                fontSize: oddsSize,
+                                                                                fontWeight: FontWeight.w700,
+                                                                                height: 1,
+                                                                              ),
+                                                                            ),
+                                                                          ),
+                                                                        if (firstOption !=
+                                                                                null &&
+                                                                            secondOption !=
+                                                                                null)
+                                                                          SizedBox(
+                                                                            width:
+                                                                                compact
+                                                                                ? 4
+                                                                                : 6,
+                                                                          ),
+                                                                        if (secondOption !=
+                                                                            null)
+                                                                          GestureDetector(
+                                                                            key: const ValueKey(
+                                                                              'lucky7-three-odds',
+                                                                            ),
+                                                                            behavior:
+                                                                                HitTestBehavior.opaque,
+                                                                            onTap:
+                                                                                bettingOpen
+                                                                                ? () => onPlaceBet(secondOption)
+                                                                                : null,
+                                                                            child: Text(
+                                                                              '1:${_formatOdds(secondOption.ratio)}',
+                                                                              style: TextStyle(
+                                                                                color: contentColor,
+                                                                                fontSize: oddsSize,
+                                                                                fontWeight: FontWeight.w700,
+                                                                                height: 1,
+                                                                              ),
+                                                                            ),
+                                                                          ),
+                                                                      ],
+                                                                    ),
+                                                                  ],
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        );
+                                                      },
+                                                    ),
+                                                  ),
+                                                  Expanded(
+                                                    child: LayoutBuilder(
+                                                      builder: (context, groupBounds) {
+                                                        final bettingZoneTop =
+                                                            groupBounds
+                                                                .maxHeight *
+                                                            0.32;
+                                                        final contentColor =
+                                                            bettingOpen
+                                                            ? const Color(
+                                                                0xFFF2172D,
+                                                              )
+                                                            : const Color(
+                                                                0xFFF2172D,
+                                                              ).withValues(
+                                                                alpha: 0.55,
+                                                              );
+                                                        final title =
+                                                            optionsByKey['lucky6Two']
+                                                                ?.name ??
+                                                            optionsByKey['lucky6Three']
+                                                                ?.name ??
+                                                            '';
+                                                        final firstOption =
+                                                            optionsByKey['lucky6Two'];
+                                                        final secondOption =
+                                                            optionsByKey['lucky6Three'];
+                                                        final flashLucky6 =
+                                                            resultZoneWins(
+                                                              'lucky6Two',
+                                                              resultWinners,
+                                                            );
+                                                        final titleSize = math.min(
+                                                          compact ? 24.0 : 36.0,
+                                                          math.min(
+                                                            groupBounds
+                                                                    .maxWidth *
+                                                                0.32,
+                                                            groupBounds
+                                                                    .maxHeight *
+                                                                0.28,
+                                                          ),
+                                                        );
+                                                        final oddsSize = math.min(
+                                                          compact ? 18.0 : 28.0,
+                                                          math.min(
+                                                            groupBounds
+                                                                    .maxWidth *
+                                                                0.18,
+                                                            groupBounds
+                                                                    .maxHeight *
+                                                                0.22,
+                                                          ),
+                                                        );
+                                                        return Stack(
+                                                          key: const ValueKey(
+                                                            'baccarat-lucky6-group',
+                                                          ),
+                                                          children: [
+                                                            Positioned.fill(
+                                                              top:
+                                                                  bettingZoneTop,
+                                                              child: Row(
+                                                                children: [
+                                                                  Expanded(
+                                                                    child: _BetZone(
+                                                                      compact:
+                                                                          compact,
+                                                                      option:
+                                                                          optionsByKey['lucky6Two'],
+                                                                      label: '',
+                                                                      showOdds:
+                                                                          false,
+                                                                      color: const Color(
+                                                                        0xFFF2172D,
+                                                                      ),
+                                                                      confirmed:
+                                                                          confirmedBets['lucky6Two']
+                                                                              ?.amount ??
+                                                                          0,
+                                                                      pending:
+                                                                          pendingBets[optionsByKey['lucky6Two']
+                                                                              ?.id] ??
+                                                                          0,
+                                                                      poolAmount: _poolAmount(
+                                                                        optionsByKey['lucky6Two'],
+                                                                        poolTotals,
+                                                                      ),
+                                                                      chipDenominations:
+                                                                          stackDenominations,
+                                                                      settlementAmount:
+                                                                          settlementAmounts['lucky6Two'],
+                                                                      settlementMotion:
+                                                                          settlementMotion['lucky6Two'],
+                                                                      settlementFinished:
+                                                                          settlementFinished
+                                                                              .contains(
+                                                                                'lucky6Two',
+                                                                              ),
+                                                                      settlementAnimationId:
+                                                                          settlementAnimationId,
+                                                                      settlementTravelDistance:
+                                                                          resultTravelDistance,
+                                                                      enabled:
+                                                                          bettingOpen,
+                                                                      submitting:
+                                                                          submittingResultId ==
+                                                                          optionsByKey['lucky6Two']
+                                                                              ?.id,
+                                                                      onTap: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky6Two'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onPlaceBet(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onConfirm: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky6Two'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onConfirmZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onCancelStage: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky6Two'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onCancelZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                    ),
+                                                                  ),
+                                                                  Expanded(
+                                                                    child: _BetZone(
+                                                                      compact:
+                                                                          compact,
+                                                                      option:
+                                                                          optionsByKey['lucky6Three'],
+                                                                      label: '',
+                                                                      showOdds:
+                                                                          false,
+                                                                      color: const Color(
+                                                                        0xFFF2172D,
+                                                                      ),
+                                                                      confirmed:
+                                                                          confirmedBets['lucky6Three']
+                                                                              ?.amount ??
+                                                                          0,
+                                                                      pending:
+                                                                          pendingBets[optionsByKey['lucky6Three']
+                                                                              ?.id] ??
+                                                                          0,
+                                                                      poolAmount: _poolAmount(
+                                                                        optionsByKey['lucky6Three'],
+                                                                        poolTotals,
+                                                                      ),
+                                                                      chipDenominations:
+                                                                          stackDenominations,
+                                                                      settlementAmount:
+                                                                          settlementAmounts['lucky6Three'],
+                                                                      settlementMotion:
+                                                                          settlementMotion['lucky6Three'],
+                                                                      settlementFinished:
+                                                                          settlementFinished
+                                                                              .contains(
+                                                                                'lucky6Three',
+                                                                              ),
+                                                                      settlementAnimationId:
+                                                                          settlementAnimationId,
+                                                                      settlementTravelDistance:
+                                                                          resultTravelDistance,
+                                                                      enabled:
+                                                                          bettingOpen,
+                                                                      submitting:
+                                                                          submittingResultId ==
+                                                                          optionsByKey['lucky6Three']
+                                                                              ?.id,
+                                                                      onTap: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky6Three'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onPlaceBet(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onConfirm: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky6Three'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onConfirmZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                      onCancelStage: () {
+                                                                        final option =
+                                                                            optionsByKey['lucky6Three'];
+                                                                        if (option !=
+                                                                            null) {
+                                                                          onCancelZone(
+                                                                            option,
+                                                                          );
+                                                                        }
+                                                                      },
+                                                                    ),
+                                                                  ),
+                                                                ],
+                                                              ),
+                                                            ),
+                                                            Center(
+                                                              child: FittedBox(
+                                                                fit: BoxFit
+                                                                    .scaleDown,
+                                                                child: Column(
+                                                                  mainAxisSize:
+                                                                      MainAxisSize
+                                                                          .min,
+                                                                  children: [
+                                                                    _BrightResultLabel(
+                                                                      text:
+                                                                          title,
+                                                                      color:
+                                                                          contentColor,
+                                                                      size:
+                                                                          titleSize,
+                                                                      flash:
+                                                                          flashLucky6,
+                                                                    ),
+                                                                    SizedBox(
+                                                                      height:
+                                                                          compact
+                                                                          ? 2
+                                                                          : 4,
+                                                                    ),
+                                                                    Row(
+                                                                      mainAxisSize:
+                                                                          MainAxisSize
+                                                                              .min,
+                                                                      children: [
+                                                                        if (firstOption !=
+                                                                            null)
+                                                                          GestureDetector(
+                                                                            key: const ValueKey(
+                                                                              'lucky6-two-odds',
+                                                                            ),
+                                                                            behavior:
+                                                                                HitTestBehavior.opaque,
+                                                                            onTap:
+                                                                                bettingOpen
+                                                                                ? () => onPlaceBet(firstOption)
+                                                                                : null,
+                                                                            child: Text(
+                                                                              '1:${_formatOdds(firstOption.ratio)}',
+                                                                              style: TextStyle(
+                                                                                color: contentColor,
+                                                                                fontSize: oddsSize,
+                                                                                fontWeight: FontWeight.w700,
+                                                                                height: 1,
+                                                                              ),
+                                                                            ),
+                                                                          ),
+                                                                        if (firstOption !=
+                                                                                null &&
+                                                                            secondOption !=
+                                                                                null)
+                                                                          SizedBox(
+                                                                            width:
+                                                                                compact
+                                                                                ? 4
+                                                                                : 6,
+                                                                          ),
+                                                                        if (secondOption !=
+                                                                            null)
+                                                                          GestureDetector(
+                                                                            key: const ValueKey(
+                                                                              'lucky6-three-odds',
+                                                                            ),
+                                                                            behavior:
+                                                                                HitTestBehavior.opaque,
+                                                                            onTap:
+                                                                                bettingOpen
+                                                                                ? () => onPlaceBet(secondOption)
+                                                                                : null,
+                                                                            child: Text(
+                                                                              '1:${_formatOdds(secondOption.ratio)}',
+                                                                              style: TextStyle(
+                                                                                color: contentColor,
+                                                                                fontSize: oddsSize,
+                                                                                fontWeight: FontWeight.w700,
+                                                                                height: 1,
+                                                                              ),
+                                                                            ),
+                                                                          ),
+                                                                      ],
+                                                                    ),
+                                                                  ],
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        );
+                                                      },
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            Expanded(
+                                              flex: 1,
+                                              child: Row(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.stretch,
+                                                children: [
+                                                  Expanded(
+                                                    child: _BetZone(
+                                                      compact: compact,
+                                                      option:
+                                                          optionsByKey['big'],
+                                                      label:
+                                                          optionsByKey['big']
+                                                              ?.name ??
+                                                          '',
+                                                      color: const Color(
+                                                        0xFF57AFC8,
+                                                      ),
+                                                      oddsBeside: true,
+                                                      confirmed:
+                                                          confirmedBets['big']
+                                                              ?.amount ??
+                                                          0,
+                                                      pending:
+                                                          pendingBets[optionsByKey['big']
+                                                              ?.id] ??
+                                                          0,
+                                                      poolAmount: _poolAmount(
+                                                        optionsByKey['big'],
+                                                        poolTotals,
+                                                      ),
+                                                      chipDenominations:
+                                                          stackDenominations,
+                                                      settlementAmount:
+                                                          settlementAmounts['big'],
+                                                      settlementMotion:
+                                                          settlementMotion['big'],
+                                                      settlementFinished:
+                                                          settlementFinished
+                                                              .contains('big'),
+                                                      settlementAnimationId:
+                                                          settlementAnimationId,
+                                                      settlementTravelDistance:
+                                                          resultTravelDistance,
+                                                      enabled: bettingOpen,
+                                                      submitting:
+                                                          submittingResultId ==
+                                                          optionsByKey['big']
+                                                              ?.id,
+                                                      onTap: () {
+                                                        final option =
+                                                            optionsByKey['big'];
+                                                        if (option != null) {
+                                                          onPlaceBet(option);
+                                                        }
+                                                      },
+                                                      onConfirm: () {
+                                                        final option =
+                                                            optionsByKey['big'];
+                                                        if (option != null) {
+                                                          onConfirmZone(option);
+                                                        }
+                                                      },
+                                                      onCancelStage: () {
+                                                        final option =
+                                                            optionsByKey['big'];
+                                                        if (option != null) {
+                                                          onCancelZone(option);
+                                                        }
+                                                      },
+                                                    ),
+                                                  ),
+                                                  Expanded(
+                                                    child: _BetZone(
+                                                      compact: compact,
+                                                      option:
+                                                          optionsByKey['small'],
+                                                      label:
+                                                          optionsByKey['small']
+                                                              ?.name ??
+                                                          '',
+                                                      color: const Color(
+                                                        0xFFF2172D,
+                                                      ),
+                                                      oddsBeside: true,
+                                                      confirmed:
+                                                          confirmedBets['small']
+                                                              ?.amount ??
+                                                          0,
+                                                      pending:
+                                                          pendingBets[optionsByKey['small']
+                                                              ?.id] ??
+                                                          0,
+                                                      poolAmount: _poolAmount(
+                                                        optionsByKey['small'],
+                                                        poolTotals,
+                                                      ),
+                                                      chipDenominations:
+                                                          stackDenominations,
+                                                      settlementAmount:
+                                                          settlementAmounts['small'],
+                                                      settlementMotion:
+                                                          settlementMotion['small'],
+                                                      settlementFinished:
+                                                          settlementFinished
+                                                              .contains(
+                                                                'small',
+                                                              ),
+                                                      settlementAnimationId:
+                                                          settlementAnimationId,
+                                                      settlementTravelDistance:
+                                                          resultTravelDistance,
+                                                      enabled: bettingOpen,
+                                                      submitting:
+                                                          submittingResultId ==
+                                                          optionsByKey['small']
+                                                              ?.id,
+                                                      onTap: () {
+                                                        final option =
+                                                            optionsByKey['small'];
+                                                        if (option != null) {
+                                                          onPlaceBet(option);
+                                                        }
+                                                      },
+                                                      onConfirm: () {
+                                                        final option =
+                                                            optionsByKey['small'];
+                                                        if (option != null) {
+                                                          onConfirmZone(option);
+                                                        }
+                                                      },
+                                                      onCancelStage: () {
+                                                        final option =
+                                                            optionsByKey['small'];
+                                                        if (option != null) {
+                                                          onCancelZone(option);
+                                                        }
+                                                      },
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            Expanded(
+                                              flex: 1,
+                                              child: _BetZone(
+                                                compact: compact,
+                                                option: optionsByKey['tie'],
+                                                label:
+                                                    optionsByKey['tie']?.name ??
+                                                    '',
+                                                color: const Color(0xFF32B760),
+                                                oddsBeside: true,
+                                                confirmed:
+                                                    confirmedBets['tie']
+                                                        ?.amount ??
+                                                    0,
+                                                pending:
+                                                    pendingBets[optionsByKey['tie']
+                                                        ?.id] ??
+                                                    0,
+                                                poolAmount: _poolAmount(
+                                                  optionsByKey['tie'],
+                                                  poolTotals,
+                                                ),
+                                                chipDenominations:
+                                                    stackDenominations,
+                                                settlementAmount:
+                                                    settlementAmounts['tie'],
+                                                settlementMotion:
+                                                    settlementMotion['tie'],
+                                                settlementFinished:
+                                                    settlementFinished.contains(
+                                                      'tie',
+                                                    ),
+                                                settlementAnimationId:
+                                                    settlementAnimationId,
+                                                settlementTravelDistance:
+                                                    resultTravelDistance,
+                                                enabled: bettingOpen,
+                                                submitting:
+                                                    submittingResultId ==
+                                                    optionsByKey['tie']?.id,
+                                                onTap: () {
+                                                  final option =
+                                                      optionsByKey['tie'];
+                                                  if (option != null) {
+                                                    onPlaceBet(option);
+                                                  }
+                                                },
+                                                onConfirm: () {
+                                                  final option =
+                                                      optionsByKey['tie'];
+                                                  if (option != null) {
+                                                    onConfirmZone(option);
+                                                  }
+                                                },
+                                                onCancelStage: () {
+                                                  final option =
+                                                      optionsByKey['tie'];
+                                                  if (option != null) {
+                                                    onCancelZone(option);
+                                                  }
+                                                },
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Expanded(
+                                        flex: 29,
+                                        child: Column(
+                                          children: [
+                                            Expanded(
+                                              flex: 1,
+                                              child: _BetZone(
+                                                compact: compact,
+                                                option:
+                                                    optionsByKey['bankerPair'],
+                                                label:
+                                                    optionsByKey['bankerPair']
+                                                        ?.name ??
+                                                    '',
+                                                color: const Color(0xFFF2172D),
+                                                confirmed:
+                                                    confirmedBets['bankerPair']
+                                                        ?.amount ??
+                                                    0,
+                                                pending:
+                                                    pendingBets[optionsByKey['bankerPair']
+                                                        ?.id] ??
+                                                    0,
+                                                poolAmount: _poolAmount(
+                                                  optionsByKey['bankerPair'],
+                                                  poolTotals,
+                                                ),
+                                                chipDenominations:
+                                                    stackDenominations,
+                                                settlementAmount:
+                                                    settlementAmounts['bankerPair'],
+                                                settlementMotion:
+                                                    settlementMotion['bankerPair'],
+                                                settlementFinished:
+                                                    settlementFinished.contains(
+                                                      'bankerPair',
+                                                    ),
+                                                settlementAnimationId:
+                                                    settlementAnimationId,
+                                                settlementTravelDistance:
+                                                    resultTravelDistance,
+                                                enabled: bettingOpen,
+                                                submitting:
+                                                    submittingResultId ==
+                                                    optionsByKey['bankerPair']
+                                                        ?.id,
+                                                onTap: () {
+                                                  final option =
+                                                      optionsByKey['bankerPair'];
+                                                  if (option != null) {
+                                                    onPlaceBet(option);
+                                                  }
+                                                },
+                                                onConfirm: () {
+                                                  final option =
+                                                      optionsByKey['bankerPair'];
+                                                  if (option != null) {
+                                                    onConfirmZone(option);
+                                                  }
+                                                },
+                                                onCancelStage: () {
+                                                  final option =
+                                                      optionsByKey['bankerPair'];
+                                                  if (option != null) {
+                                                    onCancelZone(option);
+                                                  }
+                                                },
+                                              ),
+                                            ),
+                                            Expanded(
+                                              flex: 2,
+                                              child: _BetZone(
+                                                compact: compact,
+                                                option: optionsByKey['banker'],
+                                                label:
+                                                    optionsByKey['banker']
+                                                        ?.name ??
+                                                    '',
+                                                color: const Color(0xFFF2172D),
+                                                confirmed:
+                                                    confirmedBets['banker']
+                                                        ?.amount ??
+                                                    0,
+                                                pending:
+                                                    pendingBets[optionsByKey['banker']
+                                                        ?.id] ??
+                                                    0,
+                                                poolAmount: _poolAmount(
+                                                  optionsByKey['banker'],
+                                                  poolTotals,
+                                                ),
+                                                chipDenominations:
+                                                    stackDenominations,
+                                                settlementAmount:
+                                                    settlementAmounts['banker'],
+                                                settlementMotion:
+                                                    settlementMotion['banker'],
+                                                settlementFinished:
+                                                    settlementFinished.contains(
+                                                      'banker',
+                                                    ),
+                                                settlementAnimationId:
+                                                    settlementAnimationId,
+                                                settlementTravelDistance:
+                                                    resultTravelDistance,
+                                                enabled: bettingOpen,
+                                                submitting:
+                                                    submittingResultId ==
+                                                    optionsByKey['banker']?.id,
+                                                onTap: () {
+                                                  final option =
+                                                      optionsByKey['banker'];
+                                                  if (option != null) {
+                                                    onPlaceBet(option);
+                                                  }
+                                                },
+                                                onConfirm: () {
+                                                  final option =
+                                                      optionsByKey['banker'];
+                                                  if (option != null) {
+                                                    onConfirmZone(option);
+                                                  }
+                                                },
+                                                onCancelStage: () {
+                                                  final option =
+                                                      optionsByKey['banker'];
+                                                  if (option != null) {
+                                                    onCancelZone(option);
+                                                  }
+                                                },
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                           ),
                         ),
                       ),
+                      cardOverlay,
                       if (boardBanner != null)
                         Positioned(
                           top: 0,
@@ -173,138 +1399,158 @@ class BaccaratBettingPanel extends StatelessWidget {
                           child: boardBanner!,
                         ),
                     ],
-                  ),
-                ),
+                  );
+                },
               ),
             ),
-          );
-          final chips = SizedBox(
-            height: chipRowHeight,
-            child: ColoredBox(
-              color: panelBlue,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
-                child: _chipRow(
-                  allowCancelConfirmed: allowCancelConfirmed,
-                  compact: compact,
-                  flights: flights,
-                ),
-              ),
-            ),
-          );
-          return Stack(
-            key: flights.stackKey,
-            clipBehavior: Clip.none,
+          ),
+        );
+        // Result pill sits on the chip row (not over dealt cards / board).
+        final chips = SizedBox(
+          key: const ValueKey('baccarat-chip-row'),
+          height: chipRowHeight,
+          child: Stack(
+            alignment: Alignment.center,
             children: [
               ColoredBox(
                 color: panelBlue,
-                child: Column(
-                  mainAxisSize: bounded ? MainAxisSize.max : MainAxisSize.min,
-                  children: [
-                    Container(
-                      height: balanceHeight,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: compact ? 6 : 10,
-                      ),
-                      color: const Color(0xFF14263A),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: _AmountMetric(
-                              label: '总分',
-                              value: _formatAmount(balance),
-                              compact: compact,
-                            ),
-                          ),
-                          Expanded(
-                            child: _AmountMetric(
-                              label: '投注',
-                              value: _formatAmount(totalBet),
-                              compact: compact,
-                            ),
-                          ),
-                          SizedBox(
-                            width: actionButtonWidth,
-                            child: _ActionIconButton(
-                              label: '在线客服',
-                              onPressed: onCustomerService,
-                              compact: compact,
-                            ),
-                          ),
-                          SizedBox(width: compact ? 3 : 6),
-                          SizedBox(
-                            width: actionButtonWidth,
-                            child: _ActionIconButton(
-                              label: '下注记录',
-                              showDot: true,
-                              onPressed: onHistory,
-                              compact: compact,
-                            ),
-                          ),
-                        ],
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compact ? 2 : 4,
+                    compact ? 1 : 2,
+                    compact ? 2 : 4,
+                    compact ? 1 : 2,
+                  ),
+                  child: _chipRow(
+                    allowCancelConfirmed: allowCancelConfirmed,
+                    compact: compact,
+                  ),
+                ),
+              ),
+              if (resultOverlay != null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Center(
+                      child: ConstrainedBox(
+                        key: const ValueKey('baccarat-result-overlay-slot'),
+                        constraints: BoxConstraints(
+                          maxWidth: width * 0.56,
+                          maxHeight: chipRowHeight - 2,
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: resultOverlay!,
+                        ),
                       ),
                     ),
-                    if (bounded) SizedBox(height: boardGapTop),
-                    if (bounded)
-                      Expanded(child: board)
-                    else
-                      SizedBox(height: width * 0.46, child: board),
-                    if (bounded) SizedBox(height: boardGapBottom),
-                    chips,
+                  ),
+                ),
+            ],
+          ),
+        );
+        return ColoredBox(
+          color: panelBlue,
+          child: Column(
+            mainAxisSize: bounded ? MainAxisSize.max : MainAxisSize.min,
+            children: [
+              Container(
+                key: const ValueKey('baccarat-balance-row'),
+                height: balanceHeight,
+                padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 8),
+                color: const Color(0xFF182536),
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: compact ? 1 : 4,
+                      child: _AmountMetric(
+                        label: '总分',
+                        value: _formatAmount(balance),
+                        compact: compact,
+                      ),
+                    ),
+                    Expanded(
+                      flex: compact ? 1 : 3,
+                      child: _AmountMetric(
+                        label: '投注',
+                        value: _formatAmount(totalBet),
+                        compact: compact,
+                      ),
+                    ),
+                    SizedBox(
+                      width: actionButtonWidth,
+                      child: _ActionIconButton(
+                        label: '在线客服',
+                        onPressed: onCustomerService,
+                        compact: compact,
+                      ),
+                    ),
+                    SizedBox(width: compact ? 4 : 8),
+                    SizedBox(
+                      width: actionButtonWidth,
+                      child: _ActionIconButton(
+                        label: '下注记录',
+                        showDot: true,
+                        onPressed: onHistory,
+                        compact: compact,
+                      ),
+                    ),
                   ],
                 ),
               ),
-              flights.overlay,
+              if (bounded && boardGapTop > 0) SizedBox(height: boardGapTop),
+              // Keep the board aspect; leftover height stays outside the zones.
+              if (boardSlack > 0 && compact)
+                SizedBox(
+                  key: const ValueKey('baccarat-betting-board-slack'),
+                  height: boardSlackAbove,
+                ),
+              if (boardSlackAbove > 0 && !compact)
+                SizedBox(
+                  key: const ValueKey('baccarat-betting-board-top-slack'),
+                  height: boardSlackAbove,
+                ),
+              SizedBox(
+                key: const ValueKey('baccarat-betting-board-slot'),
+                height: boardHeight,
+                child: board,
+              ),
+              if (boardSlack > 0 && compact)
+                SizedBox(height: boardSlack - boardSlackAbove),
+              if (bounded && boardGapBottom > 0)
+                SizedBox(height: boardGapBottom),
+              chips,
+              if (boardSlack > 0 && !compact)
+                SizedBox(
+                  key: const ValueKey('baccarat-betting-board-bottom-slack'),
+                  height: boardSlack - boardSlackAbove,
+                ),
             ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
-  void _placeBetWithFlight(
-    BaccaratResultOption? option,
-    GlobalKey? targetKey,
-    _BetChipFlightLayerState flights,
-  ) {
-    if (option == null) return;
-    final denomination = selectedChip;
-    final origin = flights.captureSource();
-    if (onPlaceBet(option) &&
-        denomination != null &&
-        targetKey != null &&
-        origin != null) {
-      flights.animate(
-        denomination: denomination,
-        targetKey: targetKey,
-        origin: origin,
-      );
-    }
-  }
-
-  Widget _chipRow({
-    required bool allowCancelConfirmed,
-    required bool compact,
-    required _BetChipFlightLayerState flights,
-  }) {
+  Widget _chipRow({required bool allowCancelConfirmed, required bool compact}) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        // Reference: large chips + near-square Cancel/续投 filling the strip.
         final actionWidth = compact
-            ? (constraints.maxWidth * 0.13).clamp(48.0, 54.0).toDouble()
-            : (constraints.maxWidth * 0.134).clamp(52.0, 120.0).toDouble();
+            ? (constraints.maxWidth * 0.128).clamp(48.0, 54.0).toDouble()
+            : (constraints.maxWidth * 0.130).clamp(52.0, 118.0).toDouble();
         final rowHeight = constraints.maxHeight.isFinite
             ? constraints.maxHeight
-            : 58.0;
+            : 66.0;
         final actionHeight = math.min(
-          rowHeight * (compact ? 0.78 : 0.72),
-          (constraints.maxWidth * (compact ? 0.11 : 0.09)).clamp(
-            38.0,
-            compact ? 46.0 : 76.0,
+          rowHeight * (compact ? 0.90 : 0.92),
+          (constraints.maxWidth * (compact ? 0.130 : 0.095)).clamp(
+            44.0,
+            compact ? 58.0 : 80.0,
           ),
         );
-        final chipActionGap = constraints.maxWidth * (compact ? 0.012 : 0.018);
-        final actionGap = constraints.maxWidth * (compact ? 0.014 : 0.02);
-        final trailingInset = constraints.maxWidth * (compact ? 0.02 : 0.04);
+        final chipActionGap = constraints.maxWidth * (compact ? 0.010 : 0.016);
+        final actionGap = constraints.maxWidth * (compact ? 0.010 : 0.018);
+        final trailingInset = constraints.maxWidth * (compact ? 0.008 : 0.03);
         final chipWidth = math.max(
           0.0,
           constraints.maxWidth -
@@ -313,9 +1559,11 @@ class BaccaratBettingPanel extends StatelessWidget {
               actionGap -
               trailingInset,
         );
+        // Exactly four complete chips in the viewport (compact and wide).
+        // Extra denominations remain reachable by horizontal scroll.
         final itemExtent = chipWidth / 4;
         final chipSide = math.min(
-          rowHeight * (compact ? 0.80 : 0.88),
+          rowHeight * (compact ? 0.92 : 0.88) / _selectedChipFootprintFactor,
           math.max(0.0, itemExtent / _selectedChipFootprintFactor),
         );
         return Row(
@@ -336,7 +1584,6 @@ class BaccaratBettingPanel extends StatelessWidget {
                       itemExtent: itemExtent,
                       chipSide: chipSide,
                       selectedChip: selectedChip,
-                      selectedChipKey: flights.selectedChipKey,
                       onSelectChip: onSelectChip,
                     ),
             ),
@@ -348,14 +1595,12 @@ class BaccaratBettingPanel extends StatelessWidget {
                 label: '取消',
                 color: const Color(0xFFFD0000),
                 borderColor: const Color(0xFFF0F0F0),
-                fontSize: compact ? 14 : 18,
+                borderWidth: compact ? 1.2 : 1.4,
+                fontSize: compact ? 15 : 18,
                 enabled: !canceling && allowCancelConfirmed,
                 dimWhenDisabled: false,
                 loading: canceling,
-                onPressed: () {
-                  flights.cancelAll();
-                  onCancel();
-                },
+                onPressed: onCancel,
               ),
             ),
             SizedBox(width: actionGap),
@@ -366,8 +1611,9 @@ class BaccaratBettingPanel extends StatelessWidget {
                 label: '续投',
                 color: const Color(0xFF171A11),
                 borderColor: const Color(0xFFDCB20F),
+                borderWidth: compact ? 1.6 : 1.8,
                 textColor: Colors.white,
-                fontSize: compact ? 14 : 18,
+                fontSize: compact ? 15 : 18,
                 enabled: onRepeat != null && !repeating,
                 dimWhenDisabled: false,
                 loading: repeating,
@@ -384,7 +1630,8 @@ class BaccaratBettingPanel extends StatelessWidget {
   Widget _longhuBoard(
     Map<String, BaccaratResultOption> optionsByKey,
     bool compact,
-    _BetChipFlightLayerState flights,
+    List<int> stackDenominations,
+    double resultTravelDistance,
   ) {
     Widget zone(String key, String fallback, Color color) {
       final option = optionsByKey[key];
@@ -396,27 +1643,22 @@ class BaccaratBettingPanel extends StatelessWidget {
         confirmed: confirmedBets[key]?.amount ?? 0,
         pending: pendingBets[option?.id] ?? 0,
         poolAmount: _poolAmount(option, poolTotals),
+        chipDenominations: stackDenominations,
+        settlementAmount: settlementAmounts[key],
+        settlementMotion: settlementMotion[key],
+        settlementFinished: settlementFinished.contains(key),
+        settlementAnimationId: settlementAnimationId,
+        settlementTravelDistance: resultTravelDistance,
         enabled: bettingOpen,
         submitting: submittingResultId == option?.id,
-        settlementMotion: settlementMotion,
-        settlementFinished: settlementFinished,
-        chipTargetKey: flights.targetKeyFor(option?.id),
-        hideChip: flights.isTargetInFlight(flights.targetKeyFor(option?.id)),
         onTap: () {
-          _placeBetWithFlight(
-            option,
-            flights.targetKeyFor(option?.id),
-            flights,
-          );
+          if (option != null) onPlaceBet(option);
         },
         onConfirm: () {
           if (option != null) onConfirmZone(option);
         },
         onCancelStage: () {
-          if (option != null) {
-            flights.cancelTarget(flights.targetKeyFor(option.id));
-            onCancelZone(option);
-          }
+          if (option != null) onCancelZone(option);
         },
       );
     }
@@ -425,479 +1667,10 @@ class BaccaratBettingPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: zone('dragon', '龙', const Color(0xFFF2172D))),
-        const _ZoneDivider(),
         Expanded(child: zone('tie', '和', const Color(0xFF32B760))),
-        const _ZoneDivider(),
         Expanded(child: zone('tiger', '虎', const Color(0xFF3B91C7))),
       ],
     );
-  }
-
-  Widget _referenceBaccaratBoard(
-    Map<String, BaccaratResultOption> optionsByKey,
-    bool compact,
-    _BetChipFlightLayerState flights,
-  ) {
-    Widget zone({
-      required String key,
-      required String label,
-      required Color color,
-      List<String>? oddsLabels,
-      bool oddsBeside = false,
-    }) {
-      final option = optionsByKey[key];
-      return _BetZone(
-        compact: compact,
-        option: option,
-        label: label,
-        color: color,
-        oddsLabels: oddsLabels,
-        oddsBeside: oddsBeside,
-        confirmed: confirmedBets[key]?.amount ?? 0,
-        pending: pendingBets[option?.id] ?? 0,
-        poolAmount: _poolAmount(option, poolTotals),
-        enabled: bettingOpen,
-        submitting: submittingResultId == option?.id,
-        settlementMotion: settlementMotion,
-        settlementFinished: settlementFinished,
-        chipTargetKey: flights.targetKeyFor(option?.id),
-        hideChip: flights.isTargetInFlight(flights.targetKeyFor(option?.id)),
-        onTap: () {
-          _placeBetWithFlight(
-            option,
-            flights.targetKeyFor(option?.id),
-            flights,
-          );
-        },
-        onConfirm: () {
-          if (option != null) onConfirmZone(option);
-        },
-        onCancelStage: () {
-          if (option != null) {
-            flights.cancelTarget(flights.targetKeyFor(option.id));
-            onCancelZone(option);
-          }
-        },
-      );
-    }
-
-    final lucky7 = _optionForKeys(optionsByKey, const [
-      'lucky7',
-      'lucky7Two',
-      'lucky7Three',
-    ]);
-    final lucky7Two = _optionForKeys(optionsByKey, const [
-      'lucky7',
-      'lucky7Two',
-    ]);
-    final lucky7Three = optionsByKey['lucky7Three'];
-    final lucky6 = _optionForKeys(optionsByKey, const [
-      'lucky6',
-      'lucky6Two',
-      'lucky6Three',
-    ]);
-    final lucky6Two = _optionForKeys(optionsByKey, const [
-      'lucky6',
-      'lucky6Two',
-    ]);
-    final lucky6Three = optionsByKey['lucky6Three'];
-
-    Widget luckyZone({
-      required BaccaratResultOption? option,
-      required String label,
-      required Color color,
-      required BaccaratResultOption? firstOdd,
-      required BaccaratResultOption? secondOdd,
-    }) {
-      final odds = <String>[
-        if (firstOdd != null) '1:${_formatOdds(firstOdd.ratio)}',
-        if (secondOdd != null) '1:${_formatOdds(secondOdd.ratio)}',
-      ];
-      return _BetZone(
-        compact: compact,
-        option: option,
-        label: label,
-        color: color,
-        oddsLabels: odds,
-        confirmed: confirmedBets[option?.key]?.amount ?? 0,
-        pending: pendingBets[option?.id] ?? 0,
-        poolAmount: _poolAmount(option, poolTotals),
-        enabled: bettingOpen,
-        submitting: submittingResultId == option?.id,
-        settlementMotion: settlementMotion,
-        settlementFinished: settlementFinished,
-        chipTargetKey: flights.targetKeyFor(option?.id),
-        hideChip: flights.isTargetInFlight(flights.targetKeyFor(option?.id)),
-        onTap: () {
-          _placeBetWithFlight(
-            option,
-            flights.targetKeyFor(option?.id),
-            flights,
-          );
-        },
-        onConfirm: () {
-          if (option != null) onConfirmZone(option);
-        },
-        onCancelStage: () {
-          if (option != null) {
-            flights.cancelTarget(flights.targetKeyFor(option.id));
-            onCancelZone(option);
-          }
-        },
-      );
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: Column(
-            children: [
-              Expanded(
-                child: zone(
-                  key: 'playerPair',
-                  label: '闲对',
-                  color: const Color(0xFF3B91C7),
-                ),
-              ),
-              const _ZoneDivider(vertical: false),
-              Expanded(
-                child: zone(
-                  key: 'player',
-                  label: '闲',
-                  color: const Color(0xFF3B91C7),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const _ZoneDivider(),
-        Expanded(
-          child: Column(
-            children: [
-              Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      child: luckyZone(
-                        option: lucky7,
-                        label: '幸运7',
-                        color: const Color(0xFF3B91C7),
-                        firstOdd: lucky7Two,
-                        secondOdd: lucky7Three,
-                      ),
-                    ),
-                    const _ZoneDivider(),
-                    Expanded(
-                      child: luckyZone(
-                        option: lucky6,
-                        label: '幸运6',
-                        color: const Color(0xFFF2172D),
-                        firstOdd: lucky6Two,
-                        secondOdd: lucky6Three,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const _ZoneDivider(vertical: false),
-              Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      child: zone(
-                        key: 'big',
-                        label: '大',
-                        color: const Color(0xFF3B91C7),
-                      ),
-                    ),
-                    const _ZoneDivider(),
-                    Expanded(
-                      child: zone(
-                        key: 'small',
-                        label: '小',
-                        color: const Color(0xFFF2172D),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const _ZoneDivider(vertical: false),
-              Expanded(
-                child: zone(
-                  key: 'tie',
-                  label: '和',
-                  color: const Color(0xFF32B760),
-                  oddsBeside: true,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const _ZoneDivider(),
-        Expanded(
-          child: Column(
-            children: [
-              Expanded(
-                child: zone(
-                  key: 'bankerPair',
-                  label: '庄对',
-                  color: const Color(0xFFF2172D),
-                ),
-              ),
-              const _ZoneDivider(vertical: false),
-              Expanded(
-                child: zone(
-                  key: 'banker',
-                  label: '庄',
-                  color: const Color(0xFFF2172D),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _BetChipFlightLayer extends StatefulWidget {
-  const _BetChipFlightLayer({super.key, required this.builder});
-
-  final Widget Function(BuildContext context, _BetChipFlightLayerState flights)
-  builder;
-
-  @override
-  State<_BetChipFlightLayer> createState() => _BetChipFlightLayerState();
-}
-
-class _BetChipFlight {
-  const _BetChipFlight({
-    required this.id,
-    required this.denomination,
-    required this.targetKey,
-    required this.controller,
-    required this.position,
-    required this.size,
-  });
-
-  final int id;
-  final int denomination;
-  final GlobalKey targetKey;
-  final AnimationController controller;
-  final Animation<Offset> position;
-  final double size;
-}
-
-class _BetChipFlightOrigin {
-  const _BetChipFlightOrigin({required this.center, required this.size});
-
-  final Offset center;
-  final double size;
-}
-
-class _BetChipFlightLayerState extends State<_BetChipFlightLayer>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
-  static const _flightDuration = Duration(milliseconds: 280);
-
-  final stackKey = GlobalKey(debugLabel: 'bet-chip-flight-stack');
-  final selectedChipKey = GlobalKey(debugLabel: 'selected-bet-chip');
-  final Map<int, GlobalKey> _targetKeys = {};
-  final Map<int, GlobalKey> _pendingRequests = {};
-  final List<_BetChipFlight> _flights = [];
-  var _nextFlightId = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  GlobalKey? targetKeyFor(int? resultId) {
-    if (resultId == null) return null;
-    return _targetKeys.putIfAbsent(
-      resultId,
-      () => GlobalKey(debugLabel: 'bet-chip-target-$resultId'),
-    );
-  }
-
-  bool isTargetInFlight(GlobalKey? targetKey) {
-    if (targetKey == null) return false;
-    return _pendingRequests.values.contains(targetKey) ||
-        _flights.any((flight) => flight.targetKey == targetKey);
-  }
-
-  _BetChipFlightOrigin? captureSource() {
-    final sourceBox = _renderBox(selectedChipKey);
-    if (sourceBox == null) return null;
-    return _BetChipFlightOrigin(
-      center: sourceBox.localToGlobal(sourceBox.size.center(Offset.zero)),
-      size: sourceBox.size.shortestSide,
-    );
-  }
-
-  void animate({
-    required int denomination,
-    required GlobalKey targetKey,
-    required _BetChipFlightOrigin origin,
-  }) {
-    final id = _nextFlightId++;
-    setState(() => _pendingRequests[id] = targetKey);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _pendingRequests[id] != targetKey) return;
-      final targetBox = _renderBox(targetKey);
-      final overlayBox = _renderBox(stackKey);
-      if (targetBox == null || overlayBox == null) {
-        setState(() => _pendingRequests.remove(id));
-        return;
-      }
-
-      final start = overlayBox.globalToLocal(origin.center);
-      final end = overlayBox.globalToLocal(
-        targetBox.localToGlobal(targetBox.size.center(Offset.zero)),
-      );
-      final control = Offset(
-        (start.dx + end.dx) / 2,
-        math.min(start.dy, end.dy) -
-            math.max(24.0, (start.dx - end.dx).abs() * 0.12),
-      );
-      final controller = AnimationController(
-        vsync: this,
-        duration: _flightDuration,
-      );
-      final flight = _BetChipFlight(
-        id: id,
-        denomination: denomination,
-        targetKey: targetKey,
-        controller: controller,
-        position: TweenSequence<Offset>([
-          TweenSequenceItem(
-            tween: Tween<Offset>(
-              begin: start,
-              end: control,
-            ).chain(CurveTween(curve: Curves.easeOutCubic)),
-            weight: 55,
-          ),
-          TweenSequenceItem(
-            tween: Tween<Offset>(
-              begin: control,
-              end: end,
-            ).chain(CurveTween(curve: Curves.easeInCubic)),
-            weight: 45,
-          ),
-        ]).animate(controller),
-        size: origin.size,
-      );
-      controller.addStatusListener((status) {
-        if (status != AnimationStatus.completed) return;
-        if (mounted) {
-          setState(() => _flights.remove(flight));
-        }
-        controller.dispose();
-      });
-      setState(() {
-        _pendingRequests.remove(id);
-        _flights.add(flight);
-      });
-      controller.forward();
-    });
-  }
-
-  RenderBox? _renderBox(GlobalKey key) {
-    final renderObject = key.currentContext?.findRenderObject();
-    return renderObject is RenderBox && renderObject.hasSize
-        ? renderObject
-        : null;
-  }
-
-  void cancelTarget(GlobalKey? targetKey) {
-    if (targetKey == null) return;
-    final pendingIds = _pendingRequests.entries
-        .where((entry) => entry.value == targetKey)
-        .map((entry) => entry.key)
-        .toList();
-    final removed = _flights
-        .where((flight) => flight.targetKey == targetKey)
-        .toList();
-    if (pendingIds.isEmpty && removed.isEmpty) return;
-    setState(() {
-      for (final id in pendingIds) {
-        _pendingRequests.remove(id);
-      }
-      _flights.removeWhere((flight) => flight.targetKey == targetKey);
-    });
-    for (final flight in removed) {
-      flight.controller.dispose();
-    }
-  }
-
-  void cancelAll() {
-    if (_pendingRequests.isEmpty && _flights.isEmpty) return;
-    final removed = List<_BetChipFlight>.of(_flights);
-    setState(() {
-      _pendingRequests.clear();
-      _flights.clear();
-    });
-    for (final flight in removed) {
-      flight.controller.dispose();
-    }
-  }
-
-  @override
-  void didChangeMetrics() => cancelAll();
-
-  Widget get overlay => Positioned.fill(
-    child: IgnorePointer(
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          for (final flight in _flights)
-            AnimatedBuilder(
-              animation: flight.controller,
-              child: _chipImage(flight),
-              builder: (context, child) {
-                final size = flight.size;
-                final position = flight.position.value;
-                return Positioned(
-                  left: position.dx - size / 2,
-                  top: position.dy - size / 2,
-                  width: size,
-                  height: size,
-                  child: child!,
-                );
-              },
-            ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _chipImage(_BetChipFlight flight) {
-    final image = Image.asset(
-      'assets/images/coins/${flight.denomination}chip.png',
-      key: ValueKey('bet-chip-flight-${flight.id}'),
-      fit: BoxFit.contain,
-    );
-    final colorFilter = _referenceChipColorFilter(flight.denomination);
-    return colorFilter == null
-        ? image
-        : ColorFiltered(colorFilter: colorFilter, child: image);
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.builder(context, this);
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    for (final flight in _flights) {
-      flight.controller.dispose();
-    }
-    _pendingRequests.clear();
-    _flights.clear();
-    super.dispose();
   }
 }
 
@@ -908,7 +1681,6 @@ class _ChipStrip extends StatefulWidget {
     required this.itemExtent,
     required this.chipSide,
     required this.selectedChip,
-    required this.selectedChipKey,
     required this.onSelectChip,
   });
 
@@ -916,7 +1688,6 @@ class _ChipStrip extends StatefulWidget {
   final double itemExtent;
   final double chipSide;
   final int? selectedChip;
-  final GlobalKey selectedChipKey;
   final ValueChanged<int> onSelectChip;
 
   @override
@@ -1047,22 +1818,10 @@ class _ChipStripState extends State<_ChipStrip> {
             behavior: HitTestBehavior.opaque,
             onTap: () => widget.onSelectChip(chip),
             child: Center(
-              child: Stack(
-                alignment: Alignment.center,
-                clipBehavior: Clip.none,
-                children: [
-                  _ChipButton(
-                    value: chip,
-                    size: widget.chipSide,
-                    selected: chip == widget.selectedChip,
-                  ),
-                  if (chip == widget.selectedChip)
-                    SizedBox(
-                      key: widget.selectedChipKey,
-                      width: widget.chipSide * 1.05,
-                      height: widget.chipSide * 1.05,
-                    ),
-                ],
+              child: _ChipButton(
+                value: chip,
+                size: widget.chipSide,
+                selected: chip == widget.selectedChip,
               ),
             ),
           ),
@@ -1072,21 +1831,78 @@ class _ChipStripState extends State<_ChipStrip> {
   }
 }
 
-class _ZoneDivider extends StatelessWidget {
-  const _ZoneDivider({this.vertical = true});
+class _BettingBoardGridPainter extends CustomPainter {
+  const _BettingBoardGridPainter({required this.longhu});
 
-  final bool vertical;
+  final bool longhu;
 
   @override
-  Widget build(BuildContext context) {
-    return vertical
-        ? const VerticalDivider(
-            width: 1.2,
-            thickness: 1.2,
-            color: Color(0xFF0A3456),
-          )
-        : const Divider(height: 1.2, thickness: 1.2, color: Color(0xFF0A3456));
+  void paint(Canvas canvas, Size size) {
+    final shadowPaint = Paint()
+      ..color = const Color(0xFF05273F)
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.butt
+      ..isAntiAlias = false
+      ..style = PaintingStyle.stroke;
+
+    final highlightPaint = Paint()
+      ..color = const Color(0xFF306488)
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.butt
+      ..isAntiAlias = false
+      ..style = PaintingStyle.stroke;
+
+    void drawVerticalGroove(double x, double top, double bottom) {
+      canvas.drawLine(
+        Offset(x - 0.5, top),
+        Offset(x - 0.5, bottom),
+        highlightPaint,
+      );
+      canvas.drawLine(
+        Offset(x + 0.5, top),
+        Offset(x + 0.5, bottom),
+        shadowPaint,
+      );
+    }
+
+    void drawHorizontalGroove(double y, double left, double right) {
+      canvas.drawLine(
+        Offset(left, y - 0.5),
+        Offset(right, y - 0.5),
+        shadowPaint,
+      );
+      canvas.drawLine(
+        Offset(left, y + 0.5),
+        Offset(right, y + 0.5),
+        highlightPaint,
+      );
+    }
+
+    if (longhu) {
+      drawVerticalGroove(size.width / 3, 0, size.height);
+      drawVerticalGroove(size.width * 2 / 3, 0, size.height);
+      return;
+    }
+
+    final left = size.width * 0.29;
+    final center = size.width * 0.5;
+    final right = size.width * 0.71;
+    final topLevel = size.height / 3;
+    final middleLevel = size.height * 2 / 3;
+
+    // Draw horizontal grooves first so vertical seams stay continuous and
+    // horizontal dividers butt cleanly against them with no rounded corners.
+    drawHorizontalGroove(topLevel, 0, size.width);
+    drawHorizontalGroove(middleLevel, left + 1.0, right - 1.0);
+
+    drawVerticalGroove(left, 0, size.height);
+    drawVerticalGroove(right, 0, size.height);
+    drawVerticalGroove(center, 0, middleLevel - 1.0);
   }
+
+  @override
+  bool shouldRepaint(_BettingBoardGridPainter oldDelegate) =>
+      oldDelegate.longhu != longhu;
 }
 
 class _BetZone extends StatelessWidget {
@@ -1095,18 +1911,20 @@ class _BetZone extends StatelessWidget {
     required this.option,
     required this.label,
     required this.color,
-    this.oddsLabels,
     this.oddsBeside = false,
+    this.showOdds = true,
     required this.confirmed,
     required this.pending,
     required this.poolAmount,
-    required this.enabled,
-    required this.submitting,
+    required this.chipDenominations,
+    required this.settlementAmount,
     required this.settlementMotion,
     required this.settlementFinished,
+    required this.settlementAnimationId,
+    required this.settlementTravelDistance,
+    required this.enabled,
+    required this.submitting,
     required this.onTap,
-    required this.chipTargetKey,
-    required this.hideChip,
     required this.onConfirm,
     required this.onCancelStage,
   });
@@ -1115,35 +1933,37 @@ class _BetZone extends StatelessWidget {
   final BaccaratResultOption? option;
   final String label;
   final Color color;
-  final List<String>? oddsLabels;
   final bool oddsBeside;
+  final bool showOdds;
   final num confirmed;
   final num pending;
   final num? poolAmount;
+  final List<int> chipDenominations;
+  final num? settlementAmount;
+  final bool? settlementMotion;
+  final bool settlementFinished;
+  final int settlementAnimationId;
+  final double settlementTravelDistance;
   final bool enabled;
   final bool submitting;
-  final Map<String, bool> settlementMotion;
-  final Set<String> settlementFinished;
   final VoidCallback onTap;
-  final GlobalKey? chipTargetKey;
-  final bool hideChip;
   final VoidCallback onConfirm;
   final VoidCallback onCancelStage;
 
   @override
   Widget build(BuildContext context) {
     final ink = enabled ? color : color.withValues(alpha: 0.55);
-    final odds =
-        oddsLabels ??
-        (option == null
-            ? const <String>[]
-            : ['1:${_formatOdds(option!.ratio)}']);
-    final settledAway =
-        option != null && settlementFinished.contains(option!.key);
-    final stake = settledAway ? 0 : confirmed + pending;
-    final motion = option == null ? null : settlementMotion[option!.key];
+    final odds = option == null || !showOdds
+        ? null
+        : '1:${_formatOdds(option!.ratio)}';
+    final stake = settlementAmount ?? confirmed + pending;
     final staged = pending > 0;
+    final reserveStageSpace =
+        staged || settlementMotion != null || settlementFinished;
     final side = !oddsBeside && label.length == 1;
+    final flashWin =
+        option != null &&
+        resultZoneWins(option!.key, _BoardResultWinners.of(context));
     return LayoutBuilder(
       builder: (context, constraints) {
         final zoneWidth = constraints.maxWidth;
@@ -1151,15 +1971,15 @@ class _BetZone extends StatelessWidget {
         final labelSize = math.min(
           compact ? (side ? 62.0 : 28.0) : (side ? 120.0 : 48.0),
           math.min(
-            zoneHeight * (side ? 0.38 : 0.29),
+            zoneHeight * (side ? 0.38 : 0.29) * 0.99,
             zoneWidth * (side ? 0.56 : 0.29),
           ),
         );
         final oddsSize = math.min(
           compact ? (side ? 24.0 : 21.0) : (side ? 42.0 : 34.0),
           math.min(
-            zoneHeight * (side ? 0.15 : 0.19),
-            zoneWidth * (side ? 0.20 : 0.19),
+            zoneHeight * (label.isEmpty ? 0.22 : (side ? 0.15 : 0.19)) * 0.99,
+            zoneWidth * (label.isEmpty ? 0.22 : (side ? 0.20 : 0.19)),
           ),
         );
         final besideLabelSize = math.min(
@@ -1198,31 +2018,41 @@ class _BetZone extends StatelessWidget {
                           ? Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _plainZoneText(label, ink, besideLabelSize),
-                                if (odds.isNotEmpty) ...[
-                                  SizedBox(width: compact ? 6 : 14),
-                                  for (final odd in odds)
-                                    _plainZoneText(odd, ink, besideOddsSize),
+                                if (label.isNotEmpty) ...[
+                                  _plainZoneText(
+                                    label,
+                                    ink,
+                                    besideLabelSize,
+                                    flash: flashWin,
+                                  ),
+                                  if (odds != null)
+                                    SizedBox(width: compact ? 6 : 14),
                                 ],
+                                if (odds != null)
+                                  _plainZoneText(odds, ink, besideOddsSize),
                               ],
                             )
                           : Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _plainZoneText(label, ink, labelSize),
-                                if (odds.isNotEmpty) ...[
+                                _plainZoneText(
+                                  label,
+                                  ink,
+                                  labelSize,
+                                  flash: flashWin,
+                                ),
+                                if (odds != null) ...[
                                   SizedBox(
                                     height: side ? (compact ? 3 : 6) : 2,
                                   ),
-                                  for (final odd in odds)
-                                    _plainZoneText(odd, ink, oddsSize),
+                                  _plainZoneText(odds, ink, oddsSize),
                                 ],
                               ],
                             ),
                     ),
                   ),
                 ),
-                if (stake > 0)
+                if (stake > 0) ...[
                   Positioned(
                     top: compact ? -2 : -6,
                     right: 4,
@@ -1242,78 +2072,62 @@ class _BetZone extends StatelessWidget {
                       ),
                     ),
                   ),
-                Positioned(
-                  top: compact ? (side ? 20 : 16) : (side ? 28 : 22),
-                  left: 0,
-                  right: 0,
-                  bottom: staged ? (compact ? 48 : 52) : (compact ? 2 : 4),
-                  child: IgnorePointer(
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final chipSide = math
-                            .min(
-                              compact ? 46.0 : 62.0,
-                              constraints.maxHeight * 0.72,
-                            )
-                            .clamp(18.0, compact ? 46.0 : 62.0);
-                        return Align(
-                          alignment: Alignment.topCenter,
-                          child: SizedBox(
-                            key: chipTargetKey,
-                            width: chipSide,
-                            height: chipSide,
-                            child: stake > 0 && !hideChip
-                                ? motion == null
-                                      ? Image.asset(
-                                          'assets/images/coins/${_chipArt(stake)}chip.png',
-                                          key: ValueKey(
-                                            'zone-chip-${option?.id}',
-                                          ),
-                                          width: chipSide,
-                                          height: chipSide,
-                                        )
-                                      : TweenAnimationBuilder<double>(
-                                          key: ValueKey(
-                                            'settlement-chip-${option?.id}-$motion',
-                                          ),
-                                          duration: const Duration(
-                                            milliseconds: 3500,
-                                          ),
-                                          curve: Curves.easeInOut,
-                                          tween: Tween<double>(
-                                            begin: 0,
-                                            end: 1,
-                                          ),
-                                          builder: (context, progress, child) =>
-                                              Transform.translate(
-                                                offset: Offset(
-                                                  0,
-                                                  (motion ? 1 : -1) *
-                                                      progress *
-                                                      chipSide *
-                                                      4,
-                                                ),
-                                                child: Opacity(
-                                                  opacity: 1 - progress,
-                                                  child: child,
-                                                ),
-                                              ),
-                                          child: Image.asset(
-                                            'assets/images/coins/${_chipArt(stake)}chip.png',
-                                            key: ValueKey(
-                                              'settlement-chip-image-${option?.id}',
-                                            ),
-                                            width: chipSide,
-                                            height: chipSide,
-                                          ),
-                                        )
-                                : null,
-                          ),
-                        );
-                      },
+                  Positioned(
+                    top: compact ? (side ? 20 : 16) : (side ? 28 : 22),
+                    left: 0,
+                    right: 0,
+                    bottom: reserveStageSpace
+                        ? (compact ? 48 : 52)
+                        : (compact ? 2 : 4),
+                    child: IgnorePointer(
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          if (settlementFinished) {
+                            return const SizedBox.shrink();
+                          }
+                          final chipValues = breakAmountIntoChipDenominations(
+                            stake,
+                            chipDenominations,
+                          );
+                          if (chipValues.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+
+                          final overlapStep = 1 - _chipStackOverlap;
+                          final maxChipSide = math.min(
+                            compact ? 46.0 : 62.0,
+                            zoneHeight * 0.72,
+                          );
+                          final stackWidthFactor =
+                              1 + (chipValues.length - 1) * overlapStep;
+                          final chipSide = math.min(
+                            maxChipSide,
+                            constraints.maxWidth / stackWidthFactor,
+                          );
+                          final resultId = option?.id;
+                          return Align(
+                            alignment: Alignment.topCenter,
+                            child: _BetChipStack(
+                              key: ValueKey(
+                                settlementMotion == null
+                                    ? 'bet-chip-stack-$resultId'
+                                    : 'settlement-chip-stack-$resultId-'
+                                          '$settlementAnimationId',
+                              ),
+                              values: chipValues,
+                              chipSide: chipSide,
+                              overlapStep: overlapStep,
+                              resultId: resultId,
+                              wins: settlementMotion,
+                              animationId: settlementAnimationId,
+                              travelDistance: settlementTravelDistance,
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
-                ),
+                ],
                 if (staged)
                   Positioned(
                     left: 2,
@@ -1336,15 +2150,18 @@ class _BetZone extends StatelessWidget {
     );
   }
 
-  Widget _plainZoneText(String text, Color color, double size) {
-    return Text(
-      text,
-      style: TextStyle(
-        color: color,
-        fontSize: size,
-        fontWeight: FontWeight.w800,
-        height: 1,
-      ),
+  Widget _plainZoneText(
+    String text,
+    Color color,
+    double size, {
+    bool flash = false,
+  }) {
+    if (text.isEmpty) return const SizedBox.shrink();
+    return _BrightResultLabel(
+      text: text,
+      color: color,
+      size: size,
+      flash: flash,
     );
   }
 }
@@ -1484,6 +2301,7 @@ class _BetActionButton extends StatelessWidget {
     required this.onPressed,
     this.fontSize = 18,
     this.borderColor,
+    this.borderWidth = 1.4,
     this.textColor = Colors.white,
     this.dimWhenDisabled = true,
   });
@@ -1491,6 +2309,7 @@ class _BetActionButton extends StatelessWidget {
   final String label;
   final Color color;
   final Color? borderColor;
+  final double borderWidth;
   final Color textColor;
   final bool enabled;
   final bool dimWhenDisabled;
@@ -1515,7 +2334,10 @@ class _BetActionButton extends StatelessWidget {
           child: Ink(
             decoration: BoxDecoration(
               color: activeColor,
-              border: Border.all(color: borderColor ?? activeColor, width: 1.4),
+              border: Border.all(
+                color: borderColor ?? activeColor,
+                width: borderWidth,
+              ),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Center(
@@ -1534,11 +2356,136 @@ class _BetActionButton extends StatelessWidget {
                         color: textColor,
                         fontSize: fontSize,
                         fontWeight: FontWeight.w800,
+                        height: 1,
                       ),
                     ),
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _BetChipStack extends StatefulWidget {
+  const _BetChipStack({
+    super.key,
+    required this.values,
+    required this.chipSide,
+    required this.overlapStep,
+    required this.resultId,
+    required this.wins,
+    required this.animationId,
+    required this.travelDistance,
+  });
+
+  final List<int> values;
+  final double chipSide;
+  final double overlapStep;
+  final int? resultId;
+  final bool? wins;
+  final int animationId;
+  final double travelDistance;
+
+  @override
+  State<_BetChipStack> createState() => _BetChipStackState();
+}
+
+class _BetChipStackState extends State<_BetChipStack>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  Timer? _startDelay;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: _resultAnimationDuration,
+    );
+    _scheduleAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant _BetChipStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animationId == oldWidget.animationId &&
+        widget.wins == oldWidget.wins) {
+      return;
+    }
+    _startDelay?.cancel();
+    _controller
+      ..stop()
+      ..value = 0;
+    _scheduleAnimation();
+  }
+
+  void _scheduleAnimation() {
+    if (widget.wins == null) return;
+    _startDelay = Timer(_resultAnimationDelay, () {
+      if (mounted) _controller.forward();
+    });
+  }
+
+  @override
+  void dispose() {
+    _startDelay?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final progress = Curves.easeInOut.transform(_controller.value);
+        final direction = widget.wins == true ? 1.0 : -1.0;
+        return Opacity(
+          opacity: 1 - progress,
+          child: Transform.translate(
+            offset: Offset(
+              0,
+              widget.wins == null
+                  ? 0
+                  : direction * widget.travelDistance * progress,
+            ),
+            child: _stack(),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _stack() {
+    final stackWidth =
+        widget.chipSide * (1 + (widget.values.length - 1) * widget.overlapStep);
+    return SizedBox(
+      width: stackWidth,
+      height: widget.chipSide,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          for (var index = 0; index < widget.values.length; index++)
+            Positioned(
+              left: widget.chipSide * widget.overlapStep * index,
+              top: 0,
+              child: Image.asset(
+                'assets/images/coins/${widget.values[index]}chip.png',
+                key: ValueKey(
+                  widget.wins == null
+                      ? index == 0
+                            ? 'zone-chip-${widget.resultId}'
+                            : 'zone-chip-${widget.resultId}-$index'
+                      : index == 0
+                      ? 'settlement-chip-image-${widget.resultId}'
+                      : 'settlement-chip-image-${widget.resultId}-$index',
+                ),
+                width: widget.chipSide,
+                height: widget.chipSide,
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1612,7 +2559,7 @@ class _ChipButtonState extends State<_ChipButton>
   Widget build(BuildContext context) {
     final size = widget.size;
     final outset = size / 15;
-    final glow = size * 2 / 65;
+    final glow = size * _selectedChipGlowBlurOverSize;
     final extent = size * _selectedChipFootprintFactor;
     final chipImage = Image.asset(
       'assets/images/coins/${widget.value}chip.png',
@@ -1621,7 +2568,6 @@ class _ChipButtonState extends State<_ChipButton>
       height: size,
       fit: BoxFit.contain,
     );
-    final colorFilter = _referenceChipColorFilter(widget.value);
     return SizedBox(
       width: size,
       height: size,
@@ -1656,7 +2602,12 @@ class _ChipButtonState extends State<_ChipButton>
                             shape: BoxShape.circle,
                             boxShadow: [
                               BoxShadow(
-                                color: const Color.fromRGBO(255, 230, 0, 0.75),
+                                color: const Color.fromRGBO(
+                                  255,
+                                  230,
+                                  0,
+                                  _selectedChipGlowOpacity,
+                                ),
                                 blurRadius: glow,
                               ),
                             ],
@@ -1697,10 +2648,7 @@ class _ChipButtonState extends State<_ChipButton>
                         ),
                       ),
                     ),
-                  if (colorFilter == null)
-                    chipImage
-                  else
-                    ColorFiltered(colorFilter: colorFilter, child: chipImage),
+                  chipImage,
                 ],
               ),
             );
@@ -1732,7 +2680,7 @@ class _AmountMetric extends StatelessWidget {
           text: '$label:$value',
           style: TextStyle(
             color: Colors.white,
-            fontSize: compact ? 16 : 24,
+            fontSize: compact ? 17 : 24,
             fontWeight: compact ? FontWeight.w500 : FontWeight.w600,
             height: 1,
           ),
@@ -1809,14 +2757,14 @@ class _ActionIconButton extends StatelessWidget {
       style: TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
         padding: EdgeInsets.symmetric(
-          horizontal: compact ? 4 : 8,
-          vertical: compact ? 4 : 6,
+          horizontal: compact ? 5 : 8,
+          vertical: compact ? 5 : 6,
         ),
         backgroundColor: const Color(0xFF1669A6),
         foregroundColor: Colors.white,
-        minimumSize: Size(0, compact ? 26 : 42),
+        minimumSize: Size(0, compact ? 30 : 44),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(compact ? 14 : 16),
+          borderRadius: BorderRadius.circular(compact ? 15 : 16),
           side: const BorderSide(color: Color(0xFF3FA7ED), width: 1),
         ),
       ),
@@ -1833,80 +2781,13 @@ class _ActionIconButton extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: compact ? 13 : 18, height: 1),
+              style: TextStyle(fontSize: compact ? 14 : 18, height: 1),
             ),
           ),
         ],
       ),
     );
   }
-}
-
-int _chipArt(num amount) {
-  const values = [1, 5, 10, 50, 100, 500, 1000, 5000, 10000, 50000];
-  var nearest = values.first;
-  for (final value in values) {
-    if (value > amount) break;
-    nearest = value;
-  }
-  return nearest;
-}
-
-ColorFilter? _referenceChipColorFilter(int value) => switch (value) {
-  50 => _hueRotationFilter(45),
-  100 => const ColorFilter.matrix([
-    0.578,
-    0.578,
-    0.578,
-    0,
-    -187,
-    0.578,
-    0.578,
-    0.578,
-    0,
-    -187,
-    0.578,
-    0.578,
-    0.578,
-    0,
-    -187,
-    0,
-    0,
-    0,
-    1,
-    0,
-  ]),
-  500 => _hueRotationFilter(-105),
-  1000 => _hueRotationFilter(115),
-  _ => null,
-};
-
-ColorFilter _hueRotationFilter(double degrees) {
-  final radians = degrees * math.pi / 180;
-  final cosine = math.cos(radians);
-  final sine = math.sin(radians);
-  return ColorFilter.matrix([
-    0.213 + cosine * 0.787 - sine * 0.213,
-    0.715 - cosine * 0.715 - sine * 0.715,
-    0.072 - cosine * 0.072 + sine * 0.928,
-    0,
-    0,
-    0.213 - cosine * 0.213 + sine * 0.143,
-    0.715 + cosine * 0.285 + sine * 0.140,
-    0.072 - cosine * 0.072 - sine * 0.283,
-    0,
-    0,
-    0.213 - cosine * 0.213 - sine * 0.787,
-    0.715 - cosine * 0.715 + sine * 0.715,
-    0.072 + cosine * 0.928 + sine * 0.072,
-    0,
-    0,
-    0,
-    0,
-    0,
-    1,
-    0,
-  ]);
 }
 
 String _formatAmount(num amount) =>
@@ -1922,13 +2803,142 @@ num? _poolAmount(BaccaratResultOption? option, Map<String, num> totals) {
   return totals[option.key] ?? totals['${option.id}'];
 }
 
-BaccaratResultOption? _optionForKeys(
-  Map<String, BaccaratResultOption> options,
-  List<String> keys,
-) {
-  for (final key in keys) {
-    final option = options[key];
-    if (option != null) return option;
+/// Matches member-site lucky6 / lucky7 winner matching on the board flash.
+bool resultZoneWins(String betKey, Set<String> winners) {
+  if (betKey.startsWith('lucky6') || betKey.startsWith('luckySix')) {
+    return winners.any(
+      (winner) => winner.startsWith('lucky6') || winner.startsWith('luckySix'),
+    );
   }
-  return null;
+  if (betKey.startsWith('lucky7') || betKey.startsWith('luckySeven')) {
+    return winners.any(
+      (winner) =>
+          winner.startsWith('lucky7') || winner.startsWith('luckySeven'),
+    );
+  }
+  return winners.contains(betKey);
+}
+
+class _BoardResultWinners extends InheritedWidget {
+  const _BoardResultWinners({required this.winners, required super.child});
+
+  final Set<String> winners;
+
+  static Set<String> of(BuildContext context) {
+    return context
+            .dependOnInheritedWidgetOfExactType<_BoardResultWinners>()
+            ?.winners ??
+        const {};
+  }
+
+  @override
+  bool updateShouldNotify(_BoardResultWinners oldWidget) =>
+      oldWidget.winners != winners;
+}
+
+/// Brightness pulse on winning result labels only (not the whole zone).
+class _BrightResultLabel extends StatefulWidget {
+  const _BrightResultLabel({
+    required this.text,
+    required this.color,
+    required this.size,
+    required this.flash,
+  });
+
+  final String text;
+  final Color color;
+  final double size;
+  final bool flash;
+
+  @override
+  State<_BrightResultLabel> createState() => _BrightResultLabelState();
+}
+
+class _BrightResultLabelState extends State<_BrightResultLabel>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  Animation<double>? _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.flash) _startFlash();
+  }
+
+  @override
+  void didUpdateWidget(covariant _BrightResultLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.flash == oldWidget.flash) return;
+    if (widget.flash) {
+      _startFlash();
+    } else {
+      _stopFlash();
+    }
+  }
+
+  void _startFlash() {
+    _controller ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    _pulse = CurvedAnimation(parent: _controller!, curve: Curves.easeInOut);
+    _controller!.repeat(reverse: true);
+  }
+
+  void _stopFlash() {
+    _controller?.stop();
+    _controller?.dispose();
+    _controller = null;
+    _pulse = null;
+  }
+
+  @override
+  void dispose() {
+    _stopFlash();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Text(
+      widget.text,
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        color: widget.color,
+        fontSize: widget.size,
+        fontWeight: FontWeight.w800,
+        height: 1,
+      ),
+    );
+    final pulse = _pulse;
+    if (!widget.flash || pulse == null) return base;
+
+    return AnimatedBuilder(
+      animation: pulse,
+      builder: (context, _) {
+        final t = pulse.value;
+        // Soft lift toward white — keep the zone color dominant.
+        final bright = Color.lerp(widget.color, Colors.white, 0.28 * t)!;
+        return Transform.scale(
+          scale: 1 + 0.03 * t,
+          child: Text(
+            widget.text,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: bright,
+              fontSize: widget.size,
+              fontWeight: FontWeight.w800,
+              height: 1,
+              shadows: [
+                Shadow(
+                  color: bright.withValues(alpha: 0.22 * t),
+                  blurRadius: 5 * t,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

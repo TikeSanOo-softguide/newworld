@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     html, body { margin: 0; height: 100%; background: #000; }
-    video { width: 100%; height: 100%; object-fit: cover; background: #000; }
+    video { width: 100%; height: 100%; object-fit: contain; background: #000; }
   </style>
 </head>
 <body>
@@ -17,6 +17,17 @@
     function post(message) {
       if (window.WhepBridge) WhepBridge.postMessage(JSON.stringify(message));
     }
+
+    function postSourceSize() {
+      var w = video.videoWidth || 0;
+      var h = video.videoHeight || 0;
+      if (w > 0 && h > 0) {
+        post({ type: "sourceSize", width: w, height: h });
+      }
+    }
+
+    video.addEventListener("loadedmetadata", postSourceSize);
+    video.addEventListener("resize", postSourceSize);
 
     function waitForIce(peer) {
       if (peer.iceGatheringState === "complete") return Promise.resolve();
@@ -55,7 +66,10 @@
       pc.onconnectionstatechange = function () {
         if (pc && pc.connectionState === "failed") post({ type: "failed" });
       };
-      video.onplaying = function () { post({ type: "playing" }); };
+      video.onplaying = function () {
+        post({ type: "playing" });
+        postSourceSize();
+      };
       return pc.createOffer().then(function (offer) {
         return pc.setLocalDescription(offer);
       }).then(function () {
@@ -80,6 +94,10 @@
     function setMuted(muted) {
       video.muted = muted === true || muted === "true";
       if (!video.muted) video.play().catch(function () {});
+    }
+
+    function setObjectFit(mode) {
+      video.style.objectFit = mode === "cover" ? "cover" : "contain";
     }
 
     function pausePlayback() {

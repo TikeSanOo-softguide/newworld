@@ -17,13 +17,69 @@ const listShuffleLineColor = Color(0xFF565A59);
 
 const _lobbyGold = Color(0xFFF0CC79);
 const _lobbyReferenceWidth = 480.0;
+const _lobbyRoadmapSpacing = RoadmapBoardSpacing(
+  marginOverBeadCell: detailBoardMarginOverBeadCell,
+  boardGapOverBeadCell: detailBoardGapOverBeadCell,
+  sectionGapOverBeadCell: detailSectionGapOverBeadCell,
+  beadCellHeightOverWidth: 1.12,
+);
+const _lobbyTabletRoadmapSpacing = RoadmapBoardSpacing(
+  marginOverBeadCell: detailBoardMarginOverBeadCell,
+  boardGapOverBeadCell: detailBoardGapOverBeadCell,
+  sectionGapOverBeadCell: detailSectionGapOverBeadCell,
+  beadCellHeightOverWidth: 0.87,
+);
 
 /// Chrome sizes are calibrated to a 480 logical-pixel viewport width.
-/// Other widths scale them with the same proportions as the roadmap boards.
 double lobbyChromeScale(BuildContext context) {
   final width = MediaQuery.sizeOf(context).width;
   if (width <= 0) return 1;
   return (width / _lobbyReferenceWidth).clamp(0.6, 1.35);
+}
+
+bool lobbyIsTabletViewport(Size size) =>
+    size.width >= 600 && size.height >= 480;
+
+bool lobbyUsesCompactTabletChrome(Size size) =>
+    lobbyIsTabletViewport(size) && size.height < 800;
+
+double lobbyTabletSectionWidth({
+  required double availableWidth,
+  required double viewportHeight,
+  required bool compact,
+}) {
+  const minimumWidth = 232.0;
+  final maxWidth = math.max(minimumWidth, availableWidth);
+
+  double requiredHeight(double sectionWidth) {
+    final rowWidth = math.max(0.0, sectionWidth - 3);
+    final scale = (rowWidth / _lobbyReferenceWidth).clamp(0.6, 1.35);
+    final headerHeight = compact ? (48 * scale).clamp(30.0, 54.0) : 50.0;
+    final progressHeight = sectionWidth * (6 / 505);
+    const bottomMargin = 0.0;
+    final boardHeight = _lobbyTabletRoadmapSpacing.height(rowWidth);
+    final fullSectionHeight =
+        boardHeight + headerHeight + progressHeight + bottomMargin;
+    return 3 * fullSectionHeight + headerHeight + progressHeight;
+  }
+
+  if (maxWidth <= minimumWidth ||
+      requiredHeight(minimumWidth) > viewportHeight) {
+    return minimumWidth;
+  }
+  if (requiredHeight(maxWidth) <= viewportHeight) return maxWidth;
+
+  var low = minimumWidth;
+  var high = maxWidth;
+  for (var iteration = 0; iteration < 32; iteration++) {
+    final midpoint = (low + high) / 2;
+    if (requiredHeight(midpoint) <= viewportHeight) {
+      low = midpoint;
+    } else {
+      high = midpoint;
+    }
+  }
+  return low;
 }
 
 class LobbyDashboardHeader extends StatelessWidget {
@@ -40,12 +96,24 @@ class LobbyDashboardHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final scale = lobbyChromeScale(context);
-    final headerHeight = width >= 480 ? 140.0 : (84 * scale).clamp(84.0, 140.0);
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
+    final compactTablet = lobbyUsesCompactTabletChrome(size);
+    final scale = compactTablet ? 1.0 : lobbyChromeScale(context);
+    final headerHeight = compactTablet
+        ? 64.0
+        : lobbyIsTabletViewport(size)
+        ? 112.0
+        : width >= 480
+        ? 140.0
+        : (84 * scale).clamp(84.0, 140.0);
     final userStyle = TextStyle(
       color: const Color(0xFFC9C9C9),
-      fontSize: width >= 480 ? 21 : 15 * scale,
+      fontSize: compactTablet
+          ? 14
+          : width >= 480
+          ? 21
+          : 15 * scale,
       height: 1.15,
     );
     return Container(
@@ -57,12 +125,11 @@ class LobbyDashboardHeader extends StatelessWidget {
           colors: [Color(0xFF050505), Color(0xFF080808), Color(0xFF060606)],
         ),
       ),
-      padding: EdgeInsets.fromLTRB(
-        10 * scale,
-        15 * scale,
-        14 * scale,
-        13 * scale,
-      ),
+      padding: compactTablet
+          ? const EdgeInsets.fromLTRB(8, 4, 10, 4)
+          : lobbyIsTabletViewport(size)
+          ? EdgeInsets.fromLTRB(10 * scale, 10 * scale, 14 * scale, 10 * scale)
+          : EdgeInsets.fromLTRB(10 * scale, 15 * scale, 14 * scale, 13 * scale),
       child: Row(
         children: [
           Expanded(
@@ -86,14 +153,19 @@ class LobbyDashboardHeader extends StatelessWidget {
               ],
             ),
           ),
-          Image.asset(AppAssets.logo, width: 56 * scale, height: 56 * scale),
-          SizedBox(width: 6 * scale),
+          Image.asset(
+            AppAssets.logo,
+            width: compactTablet ? 44 : 56 * scale,
+            height: compactTablet ? 44 : 56 * scale,
+          ),
+          SizedBox(width: compactTablet ? 4 : 6 * scale),
           Text(
             '新世界在线',
             maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: _lobbyGold,
-              fontSize: 32 * scale,
+              fontSize: compactTablet ? 24 : 32 * scale,
               fontWeight: FontWeight.w700,
               height: 1,
             ),
@@ -105,12 +177,15 @@ class LobbyDashboardHeader extends StatelessWidget {
                 onPressed: onMenu,
                 tooltip: '菜单',
                 visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.all(6 * scale),
+                padding: EdgeInsets.all(compactTablet ? 4 : 6 * scale),
                 constraints: BoxConstraints(
-                  minWidth: 36 * scale,
-                  minHeight: 36 * scale,
+                  minWidth: compactTablet ? 32 : 36 * scale,
+                  minHeight: compactTablet ? 32 : 36 * scale,
                 ),
-                icon: _MenuMark(size: 42 * scale, color: _lobbyGold),
+                icon: _MenuMark(
+                  size: compactTablet ? 32 : 42 * scale,
+                  color: _lobbyGold,
+                ),
               ),
             ),
           ),
@@ -205,12 +280,20 @@ class _LobbyAnnouncementBannerState extends State<LobbyAnnouncementBanner>
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
+    final compactTablet = lobbyUsesCompactTabletChrome(size);
     final message = _message;
-    final width = MediaQuery.sizeOf(context).width;
-    final scale = lobbyChromeScale(context);
+    final scale = compactTablet ? 1.0 : lobbyChromeScale(context);
     return Container(
-      height: width >= 480 ? 64 : 62,
-      margin: EdgeInsets.fromLTRB(2, 7 * scale, 2, 6 * scale),
+      height: compactTablet
+          ? 32
+          : width >= 480
+          ? 64
+          : 62,
+      margin: compactTablet
+          ? const EdgeInsets.fromLTRB(2, 3, 2, 3)
+          : EdgeInsets.fromLTRB(2, 7 * scale, 2, 6 * scale),
       padding: EdgeInsets.symmetric(horizontal: 10 * scale),
       decoration: BoxDecoration(
         color: const Color(0xFF100F0A),
@@ -219,18 +302,18 @@ class _LobbyAnnouncementBannerState extends State<LobbyAnnouncementBanner>
       child: Row(
         children: [
           Icon(
-            Icons.campaign_outlined,
+            Icons.campaign,
             color: const Color(0xFFC9A45A),
-            size: 26 * scale,
+            size: compactTablet ? 16 : 26 * scale,
           ),
-          SizedBox(width: 8 * scale),
+          SizedBox(width: compactTablet ? 5 : 8 * scale),
           Expanded(
             child: ClipRect(
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final style = TextStyle(
                     color: Colors.white,
-                    fontSize: 19 * scale,
+                    fontSize: compactTablet ? 15 : 19 * scale,
                     fontWeight: FontWeight.w700,
                     height: 1,
                   );
@@ -294,34 +377,51 @@ class LobbyGameCategoryTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final scale = lobbyChromeScale(context);
-    final height = width >= 480 ? 72.0 : (54 * scale).clamp(48.0, 54.0);
-    return SizedBox(
-      height: height,
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 0.5 * scale),
-        child: Row(
-          children: [
-            Expanded(
-              child: _CategoryTab(
-                label: '全部',
-                selected: selectedId == 0,
-                onTap: () => onSelected(0),
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
+    final compactTablet = lobbyUsesCompactTabletChrome(size);
+    final scale = compactTablet ? 1.0 : lobbyChromeScale(context);
+    final height = compactTablet
+        ? 34.0
+        : width >= 480
+        ? 72.0
+        : (54 * scale).clamp(48.0, 54.0);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            width: constraints.maxWidth * 0.8,
+            height: height,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 0.5 * scale),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _CategoryTab(
+                      label: '全部',
+                      selected: selectedId == 0,
+                      onTap: () => onSelected(0),
+                      isFirst: true,
+                      isLast: categories.isEmpty,
+                    ),
+                  ),
+                  for (var index = 0; index < categories.length; index++)
+                    Expanded(
+                      child: _CategoryTab(
+                        key: ValueKey(categories[index].id),
+                        label: categories[index].name,
+                        selected: selectedId == categories[index].id,
+                        onTap: () => onSelected(categories[index].id),
+                        isLast: index == categories.length - 1,
+                      ),
+                    ),
+                ],
               ),
             ),
-            for (final category in categories)
-              Expanded(
-                child: _CategoryTab(
-                  key: ValueKey(category.id),
-                  label: category.name,
-                  selected: selectedId == category.id,
-                  onTap: () => onSelected(category.id),
-                ),
-              ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -332,24 +432,35 @@ class _CategoryTab extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.isFirst = false,
+    this.isLast = false,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final bool isFirst;
+  final bool isLast;
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final scale = lobbyChromeScale(context);
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
+    final compactTablet = lobbyUsesCompactTabletChrome(size);
+    final scale = compactTablet ? 1.0 : lobbyChromeScale(context);
+    final borderRadius = BorderRadius.only(
+      topLeft: Radius.circular(isFirst ? 14 : 0),
+      topRight: Radius.circular(isLast ? 14 : 0),
+    );
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 2.5 * scale),
       child: InkWell(
+        borderRadius: borderRadius,
         onTap: onTap,
         child: Container(
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            border: Border.all(color: const Color(0xFF9A7A37), width: 1.2),
+            borderRadius: borderRadius,
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
@@ -363,9 +474,15 @@ class _CategoryTab extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: selected ? Colors.white : Colors.black,
-              fontSize: width >= 480 ? 24 : 20 * scale,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+              color: selected
+                  ? const Color(0xFFFFFFFF)
+                  : const Color(0xFF111111),
+              fontSize: compactTablet
+                  ? 16
+                  : width >= 480
+                  ? 24
+                  : 20 * scale,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ),
@@ -390,19 +507,32 @@ class LobbyGameTableSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        final size = MediaQuery.sizeOf(context);
+        final tablet = lobbyIsTabletViewport(size);
+        final compactTablet = lobbyUsesCompactTabletChrome(size);
         final rowWidth = math.max(0.0, constraints.maxWidth - 3);
         final displayScale = (rowWidth / _lobbyReferenceWidth).clamp(0.6, 1.35);
         final width = constraints.maxWidth;
-        final boardSpacing = desk.shuffling
-            ? const RoadmapBoardSpacing(
-                marginOverBeadCell: detailBoardMarginOverBeadCell,
-                boardGapOverBeadCell: detailBoardGapOverBeadCell,
-                sectionGapOverBeadCell: detailSectionGapOverBeadCell,
-                beadCellHeightOverWidth: 0.87,
-              )
-            : RoadmapBoardSpacing.lobbyList;
+        final boardSpacing = tablet
+            ? _lobbyTabletRoadmapSpacing
+            : _lobbyRoadmapSpacing;
+        final bottomMargin = tablet ? 0.0 : (4 * displayScale).clamp(4.0, 10.0);
+        final headerHeight = tablet
+            ? compactTablet
+                  ? (48 * displayScale).clamp(30.0, 54.0)
+                  : 50.0
+            : width >= 480
+            ? 54.0
+            : (48 * displayScale).clamp(42.0, 54.0);
+        final headerFontSize = tablet
+            ? compactTablet
+                  ? (24 * displayScale).clamp(14.0, 21.0)
+                  : 28.0
+            : width >= 480
+            ? 28.0
+            : (24 * displayScale).clamp(16.0, 21.0);
+        final progressHeight = width * (6 / 505);
         final beadCellWidth = boardSpacing.beadCellWidth(rowWidth);
-        final markScale = (beadCellWidth / 32).clamp(0.6, 1.7);
         final boardColor = desk.shuffling
             ? listShuffleBoardColor
             : listRoadBoardColor;
@@ -413,21 +543,19 @@ class LobbyGameTableSection extends StatelessWidget {
           onTap: onEnter,
           behavior: HitTestBehavior.opaque,
           child: Container(
-            margin: EdgeInsets.only(
-              bottom: (4 * displayScale).clamp(4.0, 10.0),
-            ),
-            decoration: const BoxDecoration(color: Color(0xFF050505)),
+            margin: EdgeInsets.only(bottom: bottomMargin),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Container(
-                  height: width >= 480
-                      ? 54
-                      : (48 * displayScale).clamp(48.0, 54.0),
+                  height: headerHeight,
                   padding: EdgeInsets.symmetric(
-                    horizontal: (8 * displayScale).clamp(8.0, 12.0),
+                    horizontal: (8 * displayScale).clamp(
+                      compactTablet ? 4.0 : 8.0,
+                      12.0,
+                    ),
                   ),
-                  decoration: const BoxDecoration(color: Color(0xFF050505)),
+                  decoration: const BoxDecoration(color: Colors.transparent),
                   child: Row(
                     children: [
                       Expanded(
@@ -441,9 +569,7 @@ class LobbyGameTableSection extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: const Color(0xFFE6E2D9),
-                            fontSize: width >= 480
-                                ? 28
-                                : (24 * displayScale).clamp(16.0, 21.0),
+                            fontSize: headerFontSize,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -462,7 +588,7 @@ class LobbyGameTableSection extends StatelessWidget {
                 _BettingProgressBar(
                   progress: _bettingFill(desk),
                   betting: desk.status == 'betting',
-                  height: width >= 480 ? 3 : 2,
+                  height: progressHeight,
                 ),
                 Padding(
                   padding: const EdgeInsets.only(right: 3),

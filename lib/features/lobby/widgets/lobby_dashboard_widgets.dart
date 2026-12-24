@@ -15,13 +15,14 @@ export '../roadmap/roadmap_metrics.dart';
 const listShuffleBoardColor = Color(0xFF808483);
 const listShuffleLineColor = Color(0xFF565A59);
 
-const _lobbyGold = Color(0xFFF0CC79);
+const _lobbyGold = Color(0xFFDDB67A);
 const _lobbyReferenceWidth = 480.0;
 const _lobbyRoadmapSpacing = RoadmapBoardSpacing(
   marginOverBeadCell: detailBoardMarginOverBeadCell,
   boardGapOverBeadCell: detailBoardGapOverBeadCell,
   sectionGapOverBeadCell: detailSectionGapOverBeadCell,
-  beadCellHeightOverWidth: 1.12,
+  beadCellHeightOverWidth: 1.0,
+  targetHeightOverWidth: 0.376,
 );
 const _lobbyTabletRoadmapSpacing = RoadmapBoardSpacing(
   marginOverBeadCell: detailBoardMarginOverBeadCell,
@@ -97,24 +98,17 @@ class LobbyDashboardHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final width = size.width;
     final compactTablet = lobbyUsesCompactTabletChrome(size);
     final scale = compactTablet ? 1.0 : lobbyChromeScale(context);
     final headerHeight = compactTablet
         ? 64.0
         : lobbyIsTabletViewport(size)
-        ? 112.0
-        : width >= 480
-        ? 140.0
-        : (84 * scale).clamp(84.0, 140.0);
+        ? 96.0
+        : (96 * scale).clamp(72.0, 108.0);
     final userStyle = TextStyle(
-      color: const Color(0xFFC9C9C9),
-      fontSize: compactTablet
-          ? 14
-          : width >= 480
-          ? 21
-          : 15 * scale,
-      height: 1.15,
+      color: const Color(0xFFEAE6EC),
+      fontSize: compactTablet ? 13 : (13.5 * scale).clamp(11.0, 16.0),
+      height: 1.25,
     );
     return Container(
       height: headerHeight,
@@ -122,17 +116,17 @@ class LobbyDashboardHeader extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF050505), Color(0xFF080808), Color(0xFF060606)],
+          colors: [Color(0xFF040000), Color(0xFF0A0603), Color(0xFF040000)],
         ),
       ),
       padding: compactTablet
-          ? const EdgeInsets.fromLTRB(8, 4, 10, 4)
-          : lobbyIsTabletViewport(size)
-          ? EdgeInsets.fromLTRB(10 * scale, 10 * scale, 14 * scale, 10 * scale)
-          : EdgeInsets.fromLTRB(10 * scale, 15 * scale, 14 * scale, 13 * scale),
+          ? const EdgeInsets.fromLTRB(12, 4, 16, 4)
+          : EdgeInsets.fromLTRB(15 * scale, 6 * scale, 18 * scale, 6 * scale),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Expanded(
+          SizedBox(
+            width: compactTablet ? 96 : 106 * scale,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -153,20 +147,29 @@ class LobbyDashboardHeader extends StatelessWidget {
               ],
             ),
           ),
+          SizedBox(width: compactTablet ? 4 : 6 * scale),
           Image.asset(
             AppAssets.logo,
-            width: compactTablet ? 44 : 56 * scale,
-            height: compactTablet ? 44 : 56 * scale,
+            width: compactTablet ? 44 : 60 * scale,
+            height: compactTablet ? 44 : 65 * scale,
+            fit: BoxFit.contain,
           ),
-          SizedBox(width: compactTablet ? 4 : 6 * scale),
+          SizedBox(width: compactTablet ? 6 : 8 * scale),
           Text(
             '新世界在线',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: _lobbyGold,
-              fontSize: compactTablet ? 24 : 32 * scale,
-              fontWeight: FontWeight.w700,
+              fontSize: compactTablet ? 26 : 35 * scale,
+              fontWeight: FontWeight.w400,
+              fontFamilyFallback: const [
+                'PingFang SC',
+                'Hiragino Sans GB',
+                'Microsoft YaHei',
+                'Noto Sans SC',
+                'sans-serif',
+              ],
               height: 1,
             ),
           ),
@@ -177,13 +180,13 @@ class LobbyDashboardHeader extends StatelessWidget {
                 onPressed: onMenu,
                 tooltip: '菜单',
                 visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.all(compactTablet ? 4 : 6 * scale),
+                padding: EdgeInsets.zero,
                 constraints: BoxConstraints(
-                  minWidth: compactTablet ? 32 : 36 * scale,
-                  minHeight: compactTablet ? 32 : 36 * scale,
+                  minWidth: compactTablet ? 32 : 40 * scale,
+                  minHeight: compactTablet ? 32 : 40 * scale,
                 ),
                 icon: _MenuMark(
-                  size: compactTablet ? 32 : 42 * scale,
+                  size: compactTablet ? 30 : 39 * scale,
                   color: _lobbyGold,
                 ),
               ),
@@ -203,23 +206,17 @@ class _MenuMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final barHeight = (size * 0.14).clamp(2.0, 6.0);
-    final gap = size * 0.18;
+    final barHeight = (size * 0.165).clamp(3.0, 7.5);
+    final gap = size * 0.25;
     return SizedBox(
-      width: size * 1.2,
+      width: size * 1.24,
       height: size,
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           for (var index = 0; index < 3; index++) ...[
             if (index > 0) SizedBox(height: gap),
-            Container(
-              height: barHeight,
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(barHeight),
-              ),
-            ),
+            Container(height: barHeight, color: color),
           ],
         ],
       ),
@@ -605,6 +602,7 @@ class LobbyGameTableSection extends StatelessWidget {
                         lineColor: lineColor,
                         spacing: boardSpacing,
                         gridLineWidth: 1,
+                        squareRightCells: !tablet,
                       ),
                       if (isTrial || desk.shuffling)
                         Positioned.fill(

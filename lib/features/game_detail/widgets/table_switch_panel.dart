@@ -805,8 +805,7 @@ int _gamePosition(Map<String, dynamic> desk) {
 }
 
 String _listTitle(Map<String, dynamic> desk) {
-  final named = deskSwitchName(desk);
-  return named.endsWith('台') ? named.substring(0, named.length - 1) : named;
+  return deskSwitchName(desk);
 }
 
 List<String> _statistics(

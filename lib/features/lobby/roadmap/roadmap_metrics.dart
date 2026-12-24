@@ -44,6 +44,7 @@ class RoadmapBoardSpacing {
     this.sectionGapOverBeadCell = 0,
     this.beadCellHeightOverWidth = listRoadCellHeightOverWidth,
     this.fixedMargin,
+    this.targetHeightOverWidth,
   });
 
   final double marginOverBeadCell;
@@ -54,6 +55,10 @@ class RoadmapBoardSpacing {
   /// When set, the board inset is this many logical pixels instead of a
   /// fraction of the bead cell. Lobby spacing leaves this unset.
   final double? fixedMargin;
+
+  /// Optional height/width ratio for the entire board; when set, bead cells
+  /// are sized from the target board height so 6-row cells stay square.
+  final double? targetHeightOverWidth;
 
   static const detail = RoadmapBoardSpacing(
     marginOverBeadCell: detailBoardMarginOverBeadCell,
@@ -69,6 +74,13 @@ class RoadmapBoardSpacing {
   );
 
   double beadCellWidth(double width) {
+    if (targetHeightOverWidth != null) {
+      final verticalUnits =
+          2 * marginOverBeadCell + beadPlateRows * beadCellHeightOverWidth;
+      return verticalUnits <= 0
+          ? 0.0
+          : (width * targetHeightOverWidth!) / verticalUnits;
+    }
     final fixed = fixedMargin;
     if (fixed != null) {
       final units =

@@ -24,6 +24,7 @@ class RoadmapBoard extends StatelessWidget {
     this.guessPulse = 0,
     this.gridLineWidth = 0.8,
     this.ovalMarkers = false,
+    this.squareRightCells = false,
   });
 
   final RoadmapGrid markerRoad;
@@ -42,6 +43,10 @@ class RoadmapBoard extends StatelessWidget {
   /// Detail roads draw markers as ellipses that follow the cell aspect.
   /// Lobby cards keep circular markers.
   final bool ovalMarkers;
+
+  /// When true, computes right-side road column counts from the available width
+  /// so right-side cells stay square while matching the 6-row bead plate height.
+  final bool squareRightCells;
 
   @override
   Widget build(BuildContext context) {
@@ -78,10 +83,35 @@ class RoadmapBoard extends StatelessWidget {
                   padding: EdgeInsets.symmetric(horizontal: margin),
                   child: LayoutBuilder(
                     builder: (context, roadConstraints) {
+                      final rightCellHeight =
+                          (beadCellWidth *
+                                  spacing.beadCellHeightOverWidth *
+                                  beadPlateRows -
+                              sectionGap) /
+                          (bigRoadRows + bigEyeBoyRows + smallRoadRows);
+                      final effectiveBigCols = squareRightCells &&
+                              rightCellHeight > 0
+                          ? (roadConstraints.maxWidth / rightCellHeight)
+                                .floor()
+                                .clamp(12, 30)
+                          : bigRoadColumns;
+                      final effectiveLeftDerivedCols = squareRightCells
+                          ? (effectiveBigCols / 2).ceil()
+                          : bigEyeBoyColumns;
+                      final effectiveRightDerivedCols = squareRightCells
+                          ? effectiveBigCols - effectiveLeftDerivedCols
+                          : cockroachPigColumns;
+                      final effectiveRightHeightOverWidth =
+                          squareRightCells &&
+                              rightCellHeight > 0 &&
+                              roadConstraints.maxWidth > 0
+                          ? (rightCellHeight * effectiveBigCols) /
+                                roadConstraints.maxWidth
+                          : rightHeightOverWidth;
                       final wideDerivedRoadWidth =
                           roadConstraints.maxWidth *
-                          bigEyeBoyColumns /
-                          bigRoadColumns;
+                          effectiveLeftDerivedCols /
+                          effectiveBigCols;
                       final narrowDerivedRoadWidth =
                           roadConstraints.maxWidth - wideDerivedRoadWidth;
                       return Stack(
@@ -96,8 +126,9 @@ class RoadmapBoard extends StatelessWidget {
                                   child: _grid(
                                     bigRoad,
                                     rows: bigRoadRows,
-                                    columns: bigRoadColumns,
-                                    heightOverWidth: rightHeightOverWidth,
+                                    columns: effectiveBigCols,
+                                    heightOverWidth:
+                                        effectiveRightHeightOverWidth,
                                   ),
                                 ),
                               ),
@@ -115,9 +146,9 @@ class RoadmapBoard extends StatelessWidget {
                                           child: _grid(
                                             bigEyeRoad,
                                             rows: bigEyeBoyRows,
-                                            columns: bigEyeBoyColumns,
+                                            columns: effectiveLeftDerivedCols,
                                             heightOverWidth:
-                                                rightHeightOverWidth,
+                                                effectiveRightHeightOverWidth,
                                           ),
                                         ),
                                         SizedBox(
@@ -125,9 +156,9 @@ class RoadmapBoard extends StatelessWidget {
                                           child: _grid(
                                             cockroachRoad,
                                             rows: cockroachPigRows,
-                                            columns: cockroachPigColumns,
+                                            columns: effectiveRightDerivedCols,
                                             heightOverWidth:
-                                                rightHeightOverWidth,
+                                                effectiveRightHeightOverWidth,
                                           ),
                                         ),
                                       ],
@@ -139,9 +170,9 @@ class RoadmapBoard extends StatelessWidget {
                                           child: _grid(
                                             smallRoad,
                                             rows: smallRoadRows,
-                                            columns: smallRoadColumns,
+                                            columns: effectiveLeftDerivedCols,
                                             heightOverWidth:
-                                                rightHeightOverWidth,
+                                                effectiveRightHeightOverWidth,
                                           ),
                                         ),
                                         SizedBox(
@@ -149,9 +180,9 @@ class RoadmapBoard extends StatelessWidget {
                                           child: _grid(
                                             secondBigRoad,
                                             rows: secondBigRoadRows,
-                                            columns: secondBigRoadColumns,
+                                            columns: effectiveRightDerivedCols,
                                             heightOverWidth:
-                                                rightHeightOverWidth,
+                                                effectiveRightHeightOverWidth,
                                           ),
                                         ),
                                       ],

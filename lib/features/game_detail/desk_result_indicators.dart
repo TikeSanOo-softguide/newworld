@@ -44,19 +44,18 @@ class CrossDeskBarContent {
   final String amountTone;
 }
 
-/// Website `formatDeskBetResultLabel`: `{game.name}{desk_no}台`.
-///
-/// `desk_no` is preferred. The desk name is the fallback when a preload row
-/// has no desk number. A name that already ends in 台 is not doubled.
+/// Display label for cross-desk result announcements using the desk `name`.
 String formatCrossDeskDeskLabel(Map<String, dynamic>? desk) {
   if (desk == null) return '台';
   final game = desk['game'];
   final gameName = game is Map ? game['name']?.toString() ?? '' : '';
-  final number = (desk['desk_no'] ?? desk['name'])?.toString() ?? '';
+  final rawName = desk['name']?.toString().trim() ?? '';
+  final number = rawName.isNotEmpty
+      ? rawName
+      : (desk['desk_no']?.toString() ?? '');
   final label = formatDeskDisplayName(
     gameName: gameName,
     deskName: number,
-    suffix: '台',
   );
   return label.isEmpty ? '台' : label;
 }

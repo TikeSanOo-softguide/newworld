@@ -7,6 +7,7 @@ import '../../lobby/realtime/live_table_events.dart';
 import '../betting_chip_stack.dart';
 import '../baccarat_detail_models.dart';
 import '../detail_layout_breakpoints.dart';
+import '../longhu_board_spec.dart';
 import 'live_card_overlay.dart';
 
 /// Selected chip paints a thin gold ring + soft glow outside [chipSide].
@@ -60,6 +61,7 @@ class BaccaratBettingPanel extends StatelessWidget {
     required this.onHistory,
     required this.onCustomerService,
     this.longhu = false,
+    this.roundNo,
     this.deskId = 0,
     this.cards,
     this.cardRevealAfter = cardRevealDelay,
@@ -98,6 +100,7 @@ class BaccaratBettingPanel extends StatelessWidget {
   final VoidCallback onHistory;
   final VoidCallback onCustomerService;
   final bool longhu;
+  final int? roundNo;
 
   /// Changing desks builds a new tray at the first coin. Selection stays
   /// with [selectedChip] and does not follow the scroll offset.
@@ -252,7 +255,7 @@ class BaccaratBettingPanel extends StatelessWidget {
                             painter: _BettingBoardGridPainter(longhu: longhu),
                             child: longhu
                                 ? _longhuBoard(
-                                    optionsByKey,
+                                    options,
                                     compact,
                                     stackDenominations,
                                     resultTravelDistance,
@@ -1628,29 +1631,48 @@ class BaccaratBettingPanel extends StatelessWidget {
   }
 
   Widget _longhuBoard(
-    Map<String, BaccaratResultOption> optionsByKey,
+    List<BaccaratResultOption> options,
     bool compact,
     List<int> stackDenominations,
     double resultTravelDistance,
   ) {
-    Widget zone(String key, String fallback, Color color) {
-      final option = optionsByKey[key];
-      return _BetZone(
+    Color toneColor(LonghuZoneTone tone) {
+      switch (tone) {
+        case LonghuZoneTone.dragon:
+          return const Color(0xFFF2172D);
+        case LonghuZoneTone.tiger:
+          return const Color(0xFF3B91C7);
+        case LonghuZoneTone.tie:
+          return const Color(0xFF32B760);
+      }
+    }
+
+    Widget topCell(LonghuSpotSpec spec) {
+      final option = resolveLonghuOption(options, spec);
+      final key = option?.key ?? spec.id;
+      final restricted = isLonghuBetRestricted(roundNo, key);
+      final cellEnabled = bettingOpen && !restricted && option != null;
+      final label = option?.name.isNotEmpty == true ? option!.name : spec.label;
+      return _LonghuSideCell(
+        key: ValueKey('bet-zone-$key'),
         compact: compact,
         option: option,
-        label: option?.name.isNotEmpty == true ? option!.name : fallback,
-        color: color,
-        confirmed: confirmedBets[key]?.amount ?? 0,
-        pending: pendingBets[option?.id] ?? 0,
-        poolAmount: _poolAmount(option, poolTotals),
+        label: label,
+        color: toneColor(spec.tone),
+        confirmed: option != null
+            ? (confirmedBets[option.key]?.amount ?? 0)
+            : 0,
+        pending: option != null ? (pendingBets[option.id] ?? 0) : 0,
         chipDenominations: stackDenominations,
-        settlementAmount: settlementAmounts[key],
-        settlementMotion: settlementMotion[key],
-        settlementFinished: settlementFinished.contains(key),
+        settlementAmount: option != null ? settlementAmounts[option.key] : null,
+        settlementMotion: option != null ? settlementMotion[option.key] : null,
+        settlementFinished:
+            option != null && settlementFinished.contains(option.key),
         settlementAnimationId: settlementAnimationId,
         settlementTravelDistance: resultTravelDistance,
-        enabled: bettingOpen,
-        submitting: submittingResultId == option?.id,
+        enabled: cellEnabled,
+        dimmed: !bettingOpen || restricted,
+        submitting: option != null && submittingResultId == option.id,
         onTap: () {
           if (option != null) onPlaceBet(option);
         },
@@ -1663,13 +1685,104 @@ class BaccaratBettingPanel extends StatelessWidget {
       );
     }
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(child: zone('dragon', '龙', const Color(0xFFF2172D))),
-        Expanded(child: zone('tie', '和', const Color(0xFF32B760))),
-        Expanded(child: zone('tiger', '虎', const Color(0xFF3B91C7))),
-      ],
+    Widget mainZone(LonghuSpotSpec spec) {
+      final option = resolveLonghuOption(options, spec);
+      return _BetZone(
+        compact: compact,
+        option: option,
+        label: option?.name.isNotEmpty == true ? option!.name : spec.label,
+        color: toneColor(spec.tone),
+        outlineColor: Colors.white,
+        longhuMain: true,
+        labelScaleX: spec.tone == LonghuZoneTone.tiger ? 0.72 : 0.78,
+        outlineWidthFactor: spec.tone == LonghuZoneTone.tiger ? 0.17 : 0.22,
+        confirmed: option != null
+            ? (confirmedBets[option.key]?.amount ?? 0)
+            : 0,
+        pending: option != null ? (pendingBets[option.id] ?? 0) : 0,
+        poolAmount: _poolAmount(option, poolTotals),
+        chipDenominations: stackDenominations,
+        settlementAmount: option != null ? settlementAmounts[option.key] : null,
+        settlementMotion: option != null ? settlementMotion[option.key] : null,
+        settlementFinished:
+            option != null && settlementFinished.contains(option.key),
+        settlementAnimationId: settlementAnimationId,
+        settlementTravelDistance: resultTravelDistance,
+        enabled: bettingOpen && option != null,
+        submitting: option != null && submittingResultId == option.id,
+        onTap: () {
+          if (option != null) onPlaceBet(option);
+        },
+        onConfirm: () {
+          if (option != null) onConfirmZone(option);
+        },
+        onCancelStage: () {
+          if (option != null) onCancelZone(option);
+        },
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, boardConstraints) {
+        const outerBorderWidth = 2.0;
+        final boardWidth = boardConstraints.maxWidth;
+        final boardHeight = boardConstraints.maxHeight;
+        final topSectionHeight = boardHeight * 0.50;
+        final bottomSectionHeight = boardHeight - topSectionHeight;
+
+        final topCellWidth = boardWidth * 0.104;
+        final topCellHeight = boardHeight * 0.35;
+        final topCellLeftInset = boardWidth * 0.014;
+        final topCellTopInset = boardHeight * 0.077;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: topSectionHeight,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: topCellLeftInset,
+                  right: topCellLeftInset,
+                  top: topCellTopInset,
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final spec in longhuTopRowSpecs)
+                        SizedBox(
+                          width: topCellWidth,
+                          height: topCellHeight,
+                          child: topCell(spec),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              height: bottomSectionHeight,
+              child: Padding(
+                padding: const EdgeInsets.only(
+                  left: outerBorderWidth,
+                  right: outerBorderWidth,
+                  bottom: outerBorderWidth,
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final spec in longhuBottomRowSpecs)
+                      Expanded(child: mainZone(spec)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1879,8 +1992,20 @@ class _BettingBoardGridPainter extends CustomPainter {
     }
 
     if (longhu) {
-      drawVerticalGroove(size.width / 3, 0, size.height);
-      drawVerticalGroove(size.width * 2 / 3, 0, size.height);
+      const outerBorderWidth = 2.0;
+      final topHeight = size.height * 0.50;
+      final innerWidth = size.width - outerBorderWidth * 2;
+      drawHorizontalGroove(topHeight, 0, size.width);
+      drawVerticalGroove(
+        outerBorderWidth + innerWidth / 3,
+        topHeight + 1.0,
+        size.height - outerBorderWidth,
+      );
+      drawVerticalGroove(
+        outerBorderWidth + innerWidth * 2 / 3,
+        topHeight + 1.0,
+        size.height - outerBorderWidth,
+      );
       return;
     }
 
@@ -1911,6 +2036,10 @@ class _BetZone extends StatelessWidget {
     required this.option,
     required this.label,
     required this.color,
+    this.outlineColor,
+    this.longhuMain = false,
+    this.labelScaleX = 1.0,
+    this.outlineWidthFactor = 0.22,
     this.oddsBeside = false,
     this.showOdds = true,
     required this.confirmed,
@@ -1933,6 +2062,10 @@ class _BetZone extends StatelessWidget {
   final BaccaratResultOption? option;
   final String label;
   final Color color;
+  final Color? outlineColor;
+  final bool longhuMain;
+  final double labelScaleX;
+  final double outlineWidthFactor;
   final bool oddsBeside;
   final bool showOdds;
   final num confirmed;
@@ -1952,7 +2085,7 @@ class _BetZone extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ink = enabled ? color : color.withValues(alpha: 0.55);
+    final ink = (enabled || longhuMain) ? color : color.withValues(alpha: 0.55);
     final odds = option == null || !showOdds
         ? null
         : '1:${_formatOdds(option!.ratio)}';
@@ -1968,20 +2101,26 @@ class _BetZone extends StatelessWidget {
       builder: (context, constraints) {
         final zoneWidth = constraints.maxWidth;
         final zoneHeight = constraints.maxHeight;
-        final labelSize = math.min(
-          compact ? (side ? 62.0 : 28.0) : (side ? 120.0 : 48.0),
-          math.min(
-            zoneHeight * (side ? 0.38 : 0.29) * 0.99,
-            zoneWidth * (side ? 0.56 : 0.29),
-          ),
-        );
-        final oddsSize = math.min(
-          compact ? (side ? 24.0 : 21.0) : (side ? 42.0 : 34.0),
-          math.min(
-            zoneHeight * (label.isEmpty ? 0.22 : (side ? 0.15 : 0.19)) * 0.99,
-            zoneWidth * (label.isEmpty ? 0.22 : (side ? 0.20 : 0.19)),
-          ),
-        );
+        final labelSize = longhuMain
+            ? math.min(zoneHeight * 0.39, zoneWidth * 0.44)
+            : math.min(
+                compact ? (side ? 62.0 : 28.0) : (side ? 120.0 : 48.0),
+                math.min(
+                  zoneHeight * (side ? 0.38 : 0.29) * 0.99,
+                  zoneWidth * (side ? 0.56 : 0.29),
+                ),
+              );
+        final oddsSize = longhuMain
+            ? math.min(zoneHeight * 0.135, zoneWidth * 0.20)
+            : math.min(
+                compact ? (side ? 24.0 : 21.0) : (side ? 42.0 : 34.0),
+                math.min(
+                  zoneHeight *
+                      (label.isEmpty ? 0.22 : (side ? 0.15 : 0.19)) *
+                      0.99,
+                  zoneWidth * (label.isEmpty ? 0.22 : (side ? 0.20 : 0.19)),
+                ),
+              );
         final besideLabelSize = math.min(
           compact ? 38.0 : 68.0,
           math.min(zoneHeight * 0.36, zoneWidth * 0.36),
@@ -2005,52 +2144,95 @@ class _BetZone extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    compact ? 4 : 6,
-                    compact ? 2 : 4,
-                    compact ? 4 : 6,
-                    staged ? (compact ? 48 : 52) : (compact ? 2 : 4),
-                  ),
-                  child: Center(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: oddsBeside
-                          ? Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (label.isNotEmpty) ...[
-                                  _plainZoneText(
-                                    label,
-                                    ink,
-                                    besideLabelSize,
-                                    flash: flashWin,
-                                  ),
-                                  if (odds != null)
-                                    SizedBox(width: compact ? 6 : 14),
-                                ],
-                                if (odds != null)
-                                  _plainZoneText(odds, ink, besideOddsSize),
-                              ],
-                            )
-                          : Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _plainZoneText(
-                                  label,
-                                  ink,
-                                  labelSize,
-                                  flash: flashWin,
-                                ),
-                                if (odds != null) ...[
-                                  SizedBox(
-                                    height: side ? (compact ? 3 : 6) : 2,
-                                  ),
-                                  _plainZoneText(odds, ink, oddsSize),
-                                ],
-                              ],
+                  padding: longhuMain
+                      ? EdgeInsets.fromLTRB(
+                          zoneWidth * 0.04,
+                          zoneHeight * 0.11,
+                          zoneWidth * 0.04,
+                          staged ? (compact ? 48 : 52) : zoneHeight * 0.115,
+                        )
+                      : EdgeInsets.fromLTRB(
+                          compact ? 4 : 6,
+                          compact ? 2 : 4,
+                          compact ? 4 : 6,
+                          staged ? (compact ? 48 : 52) : (compact ? 2 : 4),
+                        ),
+                  child: longhuMain
+                      ? Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: labelScaleX == 1.0
+                                  ? _plainZoneText(
+                                      label,
+                                      ink,
+                                      labelSize,
+                                      flash: flashWin,
+                                    )
+                                  : Transform.scale(
+                                      scaleX: labelScaleX,
+                                      scaleY: 1.0,
+                                      child: _plainZoneText(
+                                        label,
+                                        ink,
+                                        labelSize,
+                                        flash: flashWin,
+                                        outlineWidthFactor: outlineWidthFactor,
+                                      ),
+                                    ),
                             ),
-                    ),
-                  ),
+                            if (odds != null)
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: _plainZoneText(odds, ink, oddsSize),
+                              ),
+                          ],
+                        )
+                      : Center(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: oddsBeside
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (label.isNotEmpty) ...[
+                                        _plainZoneText(
+                                          label,
+                                          ink,
+                                          besideLabelSize,
+                                          flash: flashWin,
+                                        ),
+                                        if (odds != null)
+                                          SizedBox(width: compact ? 6 : 14),
+                                      ],
+                                      if (odds != null)
+                                        _plainZoneText(
+                                          odds,
+                                          ink,
+                                          besideOddsSize,
+                                        ),
+                                    ],
+                                  )
+                                : Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _plainZoneText(
+                                        label,
+                                        ink,
+                                        labelSize,
+                                        flash: flashWin,
+                                      ),
+                                      if (odds != null) ...[
+                                        SizedBox(
+                                          height: side ? (compact ? 3 : 6) : 2,
+                                        ),
+                                        _plainZoneText(odds, ink, oddsSize),
+                                      ],
+                                    ],
+                                  ),
+                          ),
+                        ),
                 ),
                 if (stake > 0) ...[
                   Positioned(
@@ -2155,11 +2337,19 @@ class _BetZone extends StatelessWidget {
     Color color,
     double size, {
     bool flash = false,
+    double outlineWidthFactor = 0.22,
   }) {
     if (text.isEmpty) return const SizedBox.shrink();
+    final effectiveOutline = outlineColor == null
+        ? null
+        : ((enabled || longhuMain)
+              ? outlineColor!
+              : outlineColor!.withValues(alpha: 0.72));
     return _BrightResultLabel(
       text: text,
       color: color,
+      outlineColor: effectiveOutline,
+      outlineWidthFactor: outlineWidthFactor,
       size: size,
       flash: flash,
     );
@@ -2816,7 +3006,7 @@ bool resultZoneWins(String betKey, Set<String> winners) {
           winner.startsWith('lucky7') || winner.startsWith('luckySeven'),
     );
   }
-  return winners.contains(betKey);
+  return longhuKeyWins(betKey, winners);
 }
 
 class _BoardResultWinners extends InheritedWidget {
@@ -2841,14 +3031,20 @@ class _BrightResultLabel extends StatefulWidget {
   const _BrightResultLabel({
     required this.text,
     required this.color,
+    this.outlineColor,
+    this.outlineWidthFactor = 0.22,
     required this.size,
     required this.flash,
+    this.fontWeight = FontWeight.w800,
   });
 
   final String text;
   final Color color;
+  final Color? outlineColor;
+  final double outlineWidthFactor;
   final double size;
   final bool flash;
+  final FontWeight fontWeight;
 
   @override
   State<_BrightResultLabel> createState() => _BrightResultLabelState();
@@ -2898,18 +3094,52 @@ class _BrightResultLabelState extends State<_BrightResultLabel>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final base = Text(
+  Widget _buildText({required Color fillColor, List<Shadow>? shadows}) {
+    final outline = widget.outlineColor;
+    final weight = outline != null ? FontWeight.w900 : widget.fontWeight;
+    final fill = Text(
       widget.text,
       textAlign: TextAlign.center,
       style: TextStyle(
-        color: widget.color,
+        color: fillColor,
         fontSize: widget.size,
-        fontWeight: FontWeight.w800,
+        fontWeight: weight,
         height: 1,
+        shadows: shadows,
       ),
     );
+    if (outline == null) return fill;
+    final strokeWidth = math.max(2.8, widget.size * widget.outlineWidthFactor);
+    final outlinePad = math.max(2.8, widget.size * 0.22) * 0.5;
+    return Padding(
+      padding: EdgeInsets.all(outlinePad),
+      child: Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          Text(
+            widget.text,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: widget.size,
+              fontWeight: weight,
+              height: 1,
+              foreground: Paint()
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = strokeWidth
+                ..strokeJoin = StrokeJoin.round
+                ..color = outline,
+            ),
+          ),
+          fill,
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = _buildText(fillColor: widget.color);
     final pulse = _pulse;
     if (!widget.flash || pulse == null) return base;
 
@@ -2921,20 +3151,241 @@ class _BrightResultLabelState extends State<_BrightResultLabel>
         final bright = Color.lerp(widget.color, Colors.white, 0.28 * t)!;
         return Transform.scale(
           scale: 1 + 0.03 * t,
-          child: Text(
-            widget.text,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: bright,
-              fontSize: widget.size,
-              fontWeight: FontWeight.w800,
-              height: 1,
-              shadows: [
-                Shadow(
-                  color: bright.withValues(alpha: 0.22 * t),
-                  blurRadius: 5 * t,
-                ),
-              ],
+          child: _buildText(
+            fillColor: bright,
+            shadows: [
+              Shadow(
+                color: bright.withValues(alpha: 0.22 * t),
+                blurRadius: 5 * t,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _LonghuSideCell extends StatelessWidget {
+  const _LonghuSideCell({
+    super.key,
+    required this.compact,
+    required this.option,
+    required this.label,
+    required this.color,
+    required this.confirmed,
+    required this.pending,
+    required this.chipDenominations,
+    required this.settlementAmount,
+    required this.settlementMotion,
+    required this.settlementFinished,
+    required this.settlementAnimationId,
+    required this.settlementTravelDistance,
+    required this.enabled,
+    required this.dimmed,
+    required this.submitting,
+    required this.onTap,
+    required this.onConfirm,
+    required this.onCancelStage,
+  });
+
+  final bool compact;
+  final BaccaratResultOption? option;
+  final String label;
+  final Color color;
+  final num confirmed;
+  final num pending;
+  final List<int> chipDenominations;
+  final num? settlementAmount;
+  final bool? settlementMotion;
+  final bool settlementFinished;
+  final int settlementAnimationId;
+  final double settlementTravelDistance;
+  final bool enabled;
+  final bool dimmed;
+  final bool submitting;
+  final VoidCallback onTap;
+  final VoidCallback onConfirm;
+  final VoidCallback onCancelStage;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = dimmed
+        ? Color.lerp(
+            color,
+            const Color(0xFF93ADBF),
+            0.36,
+          )!.withValues(alpha: 0.65)
+        : Color.lerp(color, const Color(0xFF93ADBF), 0.14)!;
+    final borderColor = const Color(0xFF5D849E)
+        .withValues(alpha: dimmed ? 0.58 : 0.88);
+    final fillColor = const Color(0xFF335B77)
+        .withValues(alpha: dimmed ? 0.48 : 0.64);
+    final odds = option == null ? null : '1:${_formatOdds(option!.ratio)}';
+    final stake = settlementAmount ?? confirmed + pending;
+    final staged = pending > 0;
+    final reserveStageSpace =
+        staged || settlementMotion != null || settlementFinished;
+    final flashWin =
+        option != null &&
+        resultZoneWins(option!.key, _BoardResultWinners.of(context));
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final zoneWidth = constraints.maxWidth;
+        final zoneHeight = constraints.maxHeight;
+        final radius = BorderRadius.circular(
+          (zoneWidth * 0.26).clamp(6.0, 26.0).toDouble(),
+        );
+        final labelSize = math.min(zoneHeight * 0.235, zoneWidth * 0.40);
+        final oddsSize = math.min(zoneHeight * 0.175, zoneWidth * 0.28);
+        final amountSize = math.min(zoneHeight * 0.17, zoneWidth * 0.25);
+        final textGap = zoneHeight * 0.10;
+
+        return Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          clipBehavior: Clip.none,
+          child: Ink(
+            decoration: BoxDecoration(
+              color: fillColor,
+              borderRadius: radius,
+              border: Border.all(
+                color: borderColor,
+                width: compact ? 1.1 : 1.4,
+              ),
+            ),
+            child: InkWell(
+              borderRadius: radius,
+              onTap: enabled ? onTap : null,
+              child: Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      2,
+                      compact ? 2 : 4,
+                      2,
+                      staged ? (compact ? 24 : 30) : (compact ? 2 : 4),
+                    ),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _BrightResultLabel(
+                              text: label,
+                              color: ink,
+                              size: labelSize,
+                              flash: flashWin,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            if (odds != null) ...[
+                              SizedBox(height: textGap),
+                              _BrightResultLabel(
+                                text: odds,
+                                color: ink,
+                                size: oddsSize,
+                                flash: false,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (stake > 0) ...[
+                    Positioned(
+                      top: 1,
+                      right: 2,
+                      child: IgnorePointer(
+                        child: Text(
+                          _formatAmount(stake),
+                          key: ValueKey('zone-amount-${option?.id}'),
+                          style: TextStyle(
+                            color: const Color(0xFFE2BF29),
+                            fontSize: amountSize,
+                            fontWeight: FontWeight.w700,
+                            height: 1,
+                            shadows: const [
+                              Shadow(color: Color(0xCC000000), blurRadius: 2),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: compact ? 10 : 14,
+                      left: 1,
+                      right: 1,
+                      bottom: reserveStageSpace ? (compact ? 22 : 28) : 2,
+                      child: IgnorePointer(
+                        child: LayoutBuilder(
+                          builder: (context, stackConstraints) {
+                            if (settlementFinished) {
+                              return const SizedBox.shrink();
+                            }
+                            final chipValues = breakAmountIntoChipDenominations(
+                              stake,
+                              chipDenominations,
+                            );
+                            if (chipValues.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            final overlapStep = 1 - _chipStackOverlap;
+                            final maxChipSide = math.min(
+                              compact ? 26.0 : 38.0,
+                              stackConstraints.maxHeight * 0.85,
+                            );
+                            final stackWidthFactor =
+                                1 + (chipValues.length - 1) * overlapStep;
+                            final chipSide = math.min(
+                              maxChipSide,
+                              stackConstraints.maxWidth / stackWidthFactor,
+                            );
+                            final resultId = option?.id;
+                            return Align(
+                              alignment: Alignment.topCenter,
+                              child: _BetChipStack(
+                                key: ValueKey(
+                                  settlementMotion == null
+                                      ? 'bet-chip-stack-$resultId'
+                                      : 'settlement-chip-stack-$resultId-'
+                                            '$settlementAnimationId',
+                                ),
+                                values: chipValues,
+                                chipSide: chipSide,
+                                overlapStep: overlapStep,
+                                resultId: resultId,
+                                wins: settlementMotion,
+                                animationId: settlementAnimationId,
+                                travelDistance: settlementTravelDistance,
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (staged)
+                    Positioned(
+                      left: 1,
+                      right: 1,
+                      bottom: 2,
+                      child: _ZoneStageActions(
+                        compact: compact,
+                        resultId: option?.id,
+                        submitting: submitting,
+                        canConfirm: !submitting,
+                        onConfirm: onConfirm,
+                        onCancel: onCancelStage,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         );

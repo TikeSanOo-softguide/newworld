@@ -1,4 +1,5 @@
 import 'baccarat_detail_models.dart';
+import 'longhu_board_spec.dart';
 
 String? validateBaccaratBetBatch({
   required BaccaratDeskDetail desk,
@@ -9,15 +10,20 @@ String? validateBaccaratBetBatch({
   required Map<String, num> roundPoolTotals,
   required bool roundPoolTotalsAvailable,
   required num balance,
+  int? roundNo,
 }) {
   final pendingTotal = pendingBets.values.fold<num>(0, (a, b) => a + b);
   if (pendingTotal > balance) return '余额不足，下注失败';
 
+  final isLonghu = desk.gameType.toUpperCase() == 'LONGHU';
   final optionsById = {for (final option in options) option.id: option};
   final optionsByKey = {for (final option in options) option.key: option};
   for (final entry in pendingBets.entries) {
     final option = optionsById[entry.key];
     if (option == null) return '投注选项已失效，请刷新后重试';
+    if (isLonghu && isLonghuBetRestricted(roundNo, option.key)) {
+      return '现在不能下注!';
+    }
     final limit = memberLimits[option.id];
     if (limit == null) continue;
 
@@ -39,7 +45,12 @@ String? validateBaccaratBetBatch({
       );
     }
 
-    const guestPartners = {'player': 'banker', 'banker': 'player'};
+    const guestPartners = {
+      'player': 'banker',
+      'banker': 'player',
+      'dragon': 'tiger',
+      'tiger': 'dragon',
+    };
     final checkedGuestPairs = <String>{};
     for (final entry in pendingBets.entries) {
       final option = optionsById[entry.key]!;
@@ -59,10 +70,11 @@ String? validateBaccaratBetBatch({
           return '超过台面限额，下注失败';
         }
       } else if (const {
-        'tie',
-        'playerPair',
-        'bankerPair',
-      }.contains(option.key)) {
+            'tie',
+            'playerPair',
+            'bankerPair',
+          }.contains(option.key) ||
+          (isLonghu && isLonghuDirectLimitKey(option.key))) {
         final limit = desk.deskResultRateLimits[option.id];
         if (limit != null && (merged[option.key] ?? 0) > limit.maxBet) {
           return '超过台面限额，下注失败';

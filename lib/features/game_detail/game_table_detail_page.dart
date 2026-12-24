@@ -33,6 +33,7 @@ import 'round_badge.dart';
 import '../preload/lobby_preload.dart';
 import 'baccarat_detail_models.dart';
 import 'game_table_profile.dart';
+import 'longhu_board_spec.dart';
 import 'selected_chip.dart';
 import 'baccarat_detail_repository.dart';
 import 'repeat_bet.dart';
@@ -92,7 +93,7 @@ bool _betKeyWins(String betKey, Set<String> winners) {
           winner.startsWith('lucky7') || winner.startsWith('luckySeven'),
     );
   }
-  return winners.contains(betKey);
+  return longhuKeyWins(betKey, winners);
 }
 
 class GameTableDetailPage extends ConsumerStatefulWidget {
@@ -178,6 +179,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   bool _refreshingLiveData = false;
   bool _panelClocksNeedResync = false;
   bool _countdownsPaused = false;
+  bool _awaitingNetworkRecoverySync = false;
   late final MonotonicClock _monotonicClock = ref.read(monotonicClockProvider);
   late final DeskCountdownTicker _countdownTicker = DeskCountdownTicker(
     onTick: _tickCountdowns,
@@ -244,6 +246,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _cardSubscription = _socket.cardSnapshots.listen(_onCardSnapshot);
     _balanceSubscription = _socket.balanceChanges.listen(_onBalanceChange);
     _forceLogoutSubscription = _socket.forceLogouts.listen(_onForceLogout);
+    _awaitingNetworkRecoverySync = ref.read(networkConnectivityProvider).isOffline;
     unawaited(_loadChipDenominations());
     unawaited(_loadDetail());
   }
@@ -425,6 +428,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         }
         _memberLimits = profile.resultRateLimits;
         _loading = false;
+        _error = null;
         _betsLoaded = false;
         if (previousRoundId != desk.lastRoundId) {
           _rememberCurrentStake(roundId: previousRoundId);
@@ -440,6 +444,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         }
       });
       ref.read(noBetAutoLogoutWatcherProvider.notifier).setActiveDesk(_deskId);
+      _awaitingNetworkRecoverySync = false;
       _syncCountdownTicker();
       if (phrase != null) _armStatusPhrase();
       _announceLoadedClock(
@@ -479,10 +484,10 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _showLoadError(error.message);
     } on TimeoutException {
       if (!_syncGate.isCurrent(generation)) return;
-      _showLoadError('加载桌台信息超时');
+      _handleNetworkLoadFailure('加载桌台信息超时');
     } on http.ClientException {
       if (!_syncGate.isCurrent(generation)) return;
-      _showLoadError('无法连接服务器，请稍后重试');
+      _handleNetworkLoadFailure('无法连接服务器，请稍后重试');
     } finally {
       if (releaseProfileRead) {
         releaseProfileRead = false;
@@ -571,14 +576,16 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       dropStake();
       if (mounted &&
           _syncGate.isCurrent(activeGeneration) &&
-          _deskId == deskId) {
+          _deskId == deskId &&
+          !ref.read(networkConnectivityProvider).isOffline) {
         setState(() => _betsError = '读取本局投注超时');
       }
     } on http.ClientException {
       dropStake();
       if (mounted &&
           _syncGate.isCurrent(activeGeneration) &&
-          _deskId == deskId) {
+          _deskId == deskId &&
+          !ref.read(networkConnectivityProvider).isOffline) {
         setState(() => _betsError = '无法读取本局投注');
       }
     } finally {
@@ -606,11 +613,15 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         setState(() => _poolError = error.message);
       }
     } on TimeoutException {
-      if (mounted && _syncGate.isCurrent(activeGeneration)) {
+      if (mounted &&
+          _syncGate.isCurrent(activeGeneration) &&
+          !ref.read(networkConnectivityProvider).isOffline) {
         setState(() => _poolError = '读取台面投注汇总超时');
       }
     } on http.ClientException {
-      if (mounted && _syncGate.isCurrent(activeGeneration)) {
+      if (mounted &&
+          _syncGate.isCurrent(activeGeneration) &&
+          !ref.read(networkConnectivityProvider).isOffline) {
         setState(() => _poolError = '无法读取台面投注汇总');
       }
     }
@@ -631,7 +642,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _onResult(LobbyRoundResult result) {
-    if (!mounted) return;
+    if (!mounted || ref.read(networkConnectivityProvider).isOffline) return;
     if (result.deskId != _deskId) {
       ref.read(lobbyPreloadProvider.notifier).upsertResult(result);
       _announceOtherDesk(result);
@@ -1105,13 +1116,22 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   void _onSocketStatus(LobbySocketStatus status) {
     if (!mounted) return;
+    final offline = ref.read(networkConnectivityProvider).isOffline;
     setState(() {
       _socketError = status.connected
           ? null
           : status.authenticationFailed
           ? '身份验证失败，请重新登录'
+          : offline
+          ? null
           : status.error;
     });
+    if (!status.connected &&
+        !status.authenticationFailed &&
+        status.error != null &&
+        !offline) {
+      unawaited(ref.read(networkConnectivityProvider.notifier).refreshNow());
+    }
     if (status.connected) {
       if (_hasSeenSocketConnection && _socketWasLost) {
         _socketWasLost = false;
@@ -1150,9 +1170,13 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         setState(() => _socketError = '无法验证实时连接，请稍后重试');
       }
     } on TimeoutException {
-      if (mounted) setState(() => _socketError = '实时连接身份验证超时');
+      if (mounted && !ref.read(networkConnectivityProvider).isOffline) {
+        setState(() => _socketError = '实时连接身份验证超时');
+      }
     } on http.ClientException {
-      if (mounted) setState(() => _socketError = '无法验证实时连接');
+      if (mounted && !ref.read(networkConnectivityProvider).isOffline) {
+        setState(() => _socketError = '无法验证实时连接');
+      }
     } catch (error) {
       debugPrint(
         '[BaccaratDetail] socket authentication verification failed: '
@@ -1165,7 +1189,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _onDeskUpdate(LobbyDeskUpdate update) {
-    if (!mounted) return;
+    if (!mounted || ref.read(networkConnectivityProvider).isOffline) return;
     _clearStakeMarkOnDeskSignal(update);
     if (update.deskId != _deskId) {
       _rememberPanelClock(update);
@@ -1224,6 +1248,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       if (reachedZero) _statusPhraseTimer?.cancel();
       _deskCountdowns[_deskId] = countdown;
       _countdownRevisions[_deskId] = (_countdownRevisions[_deskId] ?? 0) + 1;
+      _awaitingNetworkRecoverySync = false;
       setState(() {
         _clock = next;
         _roundStatus = BaccaratRoundStatus(
@@ -1272,6 +1297,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       );
       _deskCountdowns[_deskId] = countdown;
       _countdownRevisions[_deskId] = (_countdownRevisions[_deskId] ?? 0) + 1;
+      _awaitingNetworkRecoverySync = false;
       setState(() {
         _clock = next;
         _roundStatus = BaccaratRoundStatus(
@@ -1294,9 +1320,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         }
       }
       // The next countdown does not carry the new round id. The member site
-      // reloads desks when betting starts so the next bet uses that id.
-      if (update.status == 'betting' &&
-          (previousStatus == 'finished' || previousStatus == 'dealing')) {
+      // reloads desks when betting starts so the next bet uses that id and
+      // round number.
+      if (update.status == 'betting' && statusChanged) {
         unawaited(_loadDetail(showLoading: false));
       }
       if (phrase != null) _armStatusPhrase();
@@ -1304,6 +1330,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     } else if (update is LobbyDeskPoolTotalsUpdate) {
       final newerRound = _stagedRoundIsOlderThan(update.roundId);
       final sameOpenRound = _desk?.lastRoundId == update.roundId;
+      if (newerRound && _desk?.lastRoundId != update.roundId) {
+        unawaited(_loadDetail(showLoading: false));
+      }
       if (!newerRound && !sameOpenRound) return;
       setState(() {
         if (newerRound) _clearStagedBets();
@@ -1318,7 +1347,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _onCardSnapshot(DeskCardSnapshot snapshot) {
-    if (!mounted || snapshot.deskId != _deskId) return;
+    if (!mounted ||
+        snapshot.deskId != _deskId ||
+        ref.read(networkConnectivityProvider).isOffline) {
+      return;
+    }
     if (_holdLiveEvents) {
       _syncBuffer.addCards(snapshot);
       return;
@@ -1327,7 +1360,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _onBalanceChange(MemberBalanceChange change) {
-    if (!mounted || change.userId != _memberUserId) return;
+    if (!mounted ||
+        change.userId != _memberUserId ||
+        ref.read(networkConnectivityProvider).isOffline) {
+      return;
+    }
     if (_holdLiveEvents) {
       _syncBuffer.addBalance(change);
       return;
@@ -1510,6 +1547,40 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     }
   }
 
+  void _handleNetworkLoadFailure(String message) {
+    if (!mounted) return;
+    unawaited(ref.read(networkConnectivityProvider.notifier).refreshNow());
+    if (_desk != null || ref.read(networkConnectivityProvider).isOffline) {
+      setState(() {
+        _loading = false;
+        _switchingDeskId = null;
+        _switchingLabel = null;
+      });
+      return;
+    }
+    _showLoadError(message);
+  }
+
+  void _clearNetworkErrors({bool keepDeskNullError = false}) {
+    final clearError = !keepDeskNullError || _desk != null;
+    final clearSocketError =
+        _socketError != null &&
+        _socketError != '身份验证失败，请重新登录' &&
+        _socketError != '无法读取登录凭证';
+    if (!clearError &&
+        !clearSocketError &&
+        _betsError == null &&
+        _poolError == null) {
+      return;
+    }
+    setState(() {
+      if (clearError) _error = null;
+      if (clearSocketError) _socketError = null;
+      _betsError = null;
+      _poolError = null;
+    });
+  }
+
   void _showLoadError(String message) {
     if (!mounted) return;
     setState(() {
@@ -1690,8 +1761,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       }),
     );
     if (mounted) {
+      final offline = ref.read(networkConnectivityProvider).isOffline;
       setState(() {
-        if (failed) _socketError = '桌台倒计时同步失败';
+        if (failed && !offline) _socketError = '桌台倒计时同步失败';
       });
       if (!failed) _panelClocksNeedResync = false;
       _syncCountdownTicker();
@@ -1699,7 +1771,13 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _tickCountdowns() {
-    if (!mounted || _countdownsPaused) return;
+    if (!mounted ||
+        _countdownsPaused ||
+        _awaitingNetworkRecoverySync ||
+        ref.read(networkConnectivityProvider).isOffline) {
+      _countdownTicker.stop();
+      return;
+    }
     final now = _monotonicClock.elapsed;
     final current = _deskCountdowns[_deskId];
     final currentHasCountdown =
@@ -1739,12 +1817,13 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _syncCountdownTicker() {
+    final offline = ref.read(networkConnectivityProvider).isOffline;
     final now = _monotonicClock.elapsed;
     final active =
         _deskCountdowns[_deskId]?.isActiveAt(now) == true ||
         (_tablePanelOpen &&
             _deskCountdowns.values.any((clock) => clock.isActiveAt(now)));
-    if (_countdownsPaused || !active) {
+    if (_countdownsPaused || _awaitingNetworkRecoverySync || offline || !active) {
       _countdownTicker.stop();
     } else {
       _countdownTicker.start();
@@ -1786,6 +1865,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   void _placeBet(BaccaratResultOption option) {
     final selectedChip = ref.read(selectedChipProvider);
     if (!_bettingOpen || selectedChip == null) return;
+    if (_gameProfile.longhu &&
+        isLonghuBetRestricted(_desk?.lastRoundNo, option.key)) {
+      _showMessage('现在不能下注!');
+      return;
+    }
     if (_submittingResultId == option.id) return;
     final roundId = _desk?.lastRoundId;
     if (_pendingRoundId != null &&
@@ -1907,6 +1991,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       roundPoolTotals: _poolTotals.totals,
       roundPoolTotalsAvailable: _poolTotals.roundId == lastRoundId,
       balance: _balance,
+      roundNo: desk.lastRoundNo,
     );
     if (validationError != null) {
       _showMessage(validationError);
@@ -2359,6 +2444,24 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(networkConnectivityProvider, (previous, next) {
+      if (next.isOffline) {
+        _awaitingNetworkRecoverySync = true;
+        _countdownTicker.stop();
+        _clearNetworkErrors(keepDeskNullError: true);
+      } else if (next.isOnline && previous?.isOnline != true) {
+        _clearNetworkErrors();
+        _panelClocksNeedResync = true;
+        if (_token != null && !_socket.connected) {
+          _connectSharedSocket(_token!);
+        }
+        if (_desk == null) {
+          unawaited(_loadDetail());
+        } else {
+          unawaited(_refreshLiveData());
+        }
+      }
+    });
     final snapshot = ref.watch(lobbyPreloadProvider);
     final offline = ref.watch(networkConnectivityProvider).isOffline;
     final logoutPending = ref
@@ -2494,7 +2597,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       soundEnabled: _soundEnabled,
       onSoundChanged: _setVoiceEnabled,
     );
-    final statusBanners = <Widget>[
+    final statusBanners = offline
+        ? const <Widget>[]
+        : <Widget>[
       if (_error != null)
         _MessageBanner(message: _error!, onRetry: () => _loadDetail()),
       if (_socketError != null)
@@ -2532,6 +2637,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         BaccaratBettingPanel(
           deskId: desk.id,
           longhu: _gameProfile.longhu,
+          roundNo: desk.lastRoundNo,
           cards: _switchingDeskId == null ? _cardSnapshot : null,
           options: _options,
           confirmedBets: _confirmedBets.byResultKey,

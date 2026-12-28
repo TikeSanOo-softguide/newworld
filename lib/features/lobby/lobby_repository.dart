@@ -12,6 +12,8 @@ class LobbyRepository {
   LobbyRepository(this._api);
 
   final ApiClient _api;
+  Future<void> _roomWrite = Future<void>.value();
+  int _roomGeneration = 0;
 
   Future<void> verify(String token) async {
     await _api.getJson(AppEndpoints.verify, token: token);
@@ -21,13 +23,19 @@ class LobbyRepository {
     required String token,
     String? csrfToken,
     required String room,
-  }) async {
-    await _api.patchJson(
-      AppEndpoints.room,
-      token: token,
-      csrfToken: csrfToken,
-      body: {'room': room},
-    );
+  }) {
+    final generation = ++_roomGeneration;
+    final write = _roomWrite.catchError((_) {}).then((_) async {
+      if (generation != _roomGeneration) return;
+      await _api.patchJson(
+        AppEndpoints.room,
+        token: token,
+        csrfToken: csrfToken,
+        body: {'room': room},
+      );
+    });
+    _roomWrite = write.catchError((_) {});
+    return write;
   }
 
   /// Raw `data.desks`, or null when that list is absent.

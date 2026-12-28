@@ -19,7 +19,7 @@ Future<bool> showGoldDialog({
     context: context,
     barrierColor: const Color(0xC4060504),
     builder: (context) {
-      return _GoldDialog(
+      return GoldDialog(
         title: title,
         message: message,
         kind: kind,
@@ -31,8 +31,9 @@ Future<bool> showGoldDialog({
   return accepted == true;
 }
 
-class _GoldDialog extends StatelessWidget {
-  const _GoldDialog({
+class GoldDialog extends StatelessWidget {
+  const GoldDialog({
+    super.key,
     required this.title,
     required this.message,
     required this.kind,
@@ -183,9 +184,7 @@ class _DialogButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           side: const BorderSide(color: Color(0x99C6A15B)),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
         child: child,
       );
@@ -206,9 +205,7 @@ class _DialogButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           foregroundColor: const Color(0xFF2A1C08),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
         child: child,
       ),

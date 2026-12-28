@@ -774,7 +774,7 @@ class _TrialStamp extends StatelessWidget {
         border: Border.all(color: const Color(0xF2C44746), width: 1),
       ),
       child: Text(
-        '试玩本路',
+        '试玩中',
         style: TextStyle(
           color: const Color(0xF2C44746),
           fontSize: title * 0.85,

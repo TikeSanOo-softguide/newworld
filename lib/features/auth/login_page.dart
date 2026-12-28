@@ -148,9 +148,11 @@ class _LoginPageState extends ConsumerState<LoginPage> {
         return;
       }
       LoginDiagnostics.event('fetch_current_user_started');
-      await ref.read(authServiceProvider).fetchCurrentUser();
+      final auth = ref.read(authServiceProvider);
+      final sessionGeneration = auth.sessionGeneration;
+      await auth.fetchCurrentUser();
       LoginDiagnostics.event('fetch_current_user_completed');
-      if (!mounted) return;
+      if (!mounted || !auth.isCurrentSession(sessionGeneration)) return;
       LoginDiagnostics.event(
         'navigation_started',
         fields: {'target': 'agreement'},

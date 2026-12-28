@@ -490,7 +490,7 @@ class _BaccaratVideoPanelState extends State<BaccaratVideoPanel> {
       whep: widget.whep,
       soundEnabled: widget.soundEnabled,
       onSourceSize: widget.onSourceSize,
-      fit: widget.landscape ? BoxFit.contain : BoxFit.cover,
+      fit: BoxFit.cover,
       onStatus: (line) {
         if (!mounted || _playbackStatus == line) return;
         setState(() => _playbackStatus = line);

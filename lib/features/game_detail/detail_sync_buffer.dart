@@ -21,8 +21,6 @@ class DetailSyncBuffer {
     _profilesReady.add(generation);
   }
 
-  bool profileReady(int generation) => _profilesReady.contains(generation);
-
   void addResult(LobbyRoundResult result) =>
       _add(SyncBufferedEvent.result(id: _nextId++, result: result));
 

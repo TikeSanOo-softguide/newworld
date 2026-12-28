@@ -19,7 +19,6 @@ dependencies:
   connectivity_plus: ^6.1.4
   cookie_jar: ^4.0.9
   http: ^1.6.0
-  web_socket_channel: ^3.0.3
   url_launcher: ^6.3.3
   socket_io_client: ^3.1.6
   video_player: ^2.14.1
@@ -38,9 +37,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/logo.png
-    - assets/images/splash_image.jpg
-    - assets/images/splash_image.png
-    - assets/images/ui_select_bg.png
+    - assets/images/ui_select_bg.jpg
     - assets/images/login_bg.png
     - assets/images/loading_bg.png
     - assets/images/agreement_header.png

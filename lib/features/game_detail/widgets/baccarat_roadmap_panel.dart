@@ -1027,26 +1027,6 @@ class _DetailBoardMetrics {
         heightOverWidth: heightOverWidth ?? this.heightOverWidth,
       );
 
-  static _DetailBoardMetrics forRow(
-    double width, {
-    required int columns,
-    required int boards,
-    double marginOverCell = detailBoardMarginOverBeadCell,
-    double gapOverCell = detailBoardGapOverBeadCell,
-    bool marginPerBoard = true,
-  }) {
-    final gaps = boards <= 1 ? 0 : boards - 1;
-    final marginSpans = marginPerBoard ? boards * 2 : 2;
-    final units = columns + gaps * gapOverCell + marginSpans * marginOverCell;
-    final cell = width <= 0 || units <= 0 ? 0.0 : width / units;
-    return _DetailBoardMetrics(
-      cell: cell,
-      margin: cell * marginOverCell,
-      gap: cell * gapOverCell,
-      heightOverWidth: listRoadCellHeightOverWidth,
-    );
-  }
-
   double boardWidth(int columns) => margin * 2 + cell * columns;
 
   double gridHeight(int rows) => cell * heightOverWidth * rows;

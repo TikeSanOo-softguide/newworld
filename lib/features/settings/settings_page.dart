@@ -9,6 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_dialog.dart';
 import '../../core/widgets/common_notice_modal.dart';
 import '../auth/auth_service.dart';
+import '../auth/authenticated_session_host.dart';
 
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
@@ -69,11 +70,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     if (_loggingOut) return;
     setState(() => _loggingOut = true);
     try {
-      await ref.read(authServiceProvider).logout(waitForRemote: false);
+      await AuthenticatedSessionHost.requestExit(
+        context,
+        reason: SessionExitReason.manual,
+        sessionGeneration: ref.read(authServiceProvider).sessionGeneration,
+        waitForRemote: false,
+      );
     } catch (error) {
       debugPrint('Local logout cleanup failed: ${error.runtimeType}');
     } finally {
-      if (mounted) context.go(AppRoutes.login);
+      if (mounted &&
+          GoRouter.maybeOf(context) != null &&
+          GoRouterState.of(context).uri.path != AppRoutes.login) {
+        context.go(AppRoutes.login);
+      }
     }
   }
 

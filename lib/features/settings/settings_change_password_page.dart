@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/router/app_router.dart';
 import '../../core/widgets/app_dialog.dart';
 import '../auth/auth_service.dart';
+import '../auth/authenticated_session_host.dart';
 import '../auth/password_validation.dart';
 
 class SettingsChangePasswordPage extends ConsumerStatefulWidget {
@@ -66,8 +67,16 @@ class _SettingsChangePasswordPageState
         message: failure,
       );
       if (!mounted || !sessionExpired) return;
-      await ref.read(authServiceProvider).logout();
-      if (mounted) context.go(AppRoutes.login);
+      await AuthenticatedSessionHost.requestExit(
+        context,
+        reason: SessionExitReason.authenticationExpired,
+        sessionGeneration: ref.read(authServiceProvider).sessionGeneration,
+      );
+      if (mounted &&
+          GoRouter.maybeOf(context) != null &&
+          GoRouterState.of(context).uri.path != AppRoutes.login) {
+        context.go(AppRoutes.login);
+      }
       return;
     }
 

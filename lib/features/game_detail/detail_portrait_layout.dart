@@ -40,34 +40,11 @@ double detailPortraitRoadmapHeight(double width) {
   return detailRoadBoardHeight(width) + footer + gutter;
 }
 
-/// Intrinsic roadmap height. Extra band height stays unused rather than
-/// stretching cells past the reference ratio.
-double detailPortraitMaxRoadmapHeight(double width) {
-  return detailPortraitRoadmapHeight(width);
-}
-
-/// Preferred roadmap height — at least the intrinsic band, otherwise the
-/// usable-viewport share.
-double detailPortraitPreferredRoadmapHeight({
-  required double width,
-  required double usableHeight,
-}) {
-  final minimum = detailPortraitRoadmapHeight(width);
-  if (usableHeight <= 0) return minimum;
-  return math.max(minimum, usableHeight * detailPortraitRoadmapShare);
-}
-
 /// Width-based video slot height. Header overlays the picture — do not add
 /// [detailVideoAnnouncementHeaderHeight].
 double detailPortraitVideoHeightForWidth(double width) {
   if (width <= 0) return 0;
   return width / detailVideoLayoutAspect;
-}
-
-/// Width-based reference slot. The planner sizes video from usable-height
-/// share, not by absorbing leftover into this slot.
-double detailPortraitMaxVideoHeightForWidth(double width) {
-  return detailPortraitVideoHeightForWidth(width);
 }
 
 /// Allocates portrait video / betting / roadmap from usable-viewport shares.

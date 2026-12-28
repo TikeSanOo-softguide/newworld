@@ -7,6 +7,9 @@ import '../../core/storage/secure_storage.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_dialog.dart';
 import 'auth_service.dart';
+import 'authenticated_session_host.dart';
+import 'first_login_success_dialog.dart';
+import 'no_bet_auto_logout_watcher.dart';
 
 class ChangePasswordPage extends ConsumerStatefulWidget {
   const ChangePasswordPage({super.key});
@@ -29,14 +32,16 @@ class _ChangePasswordPageState extends ConsumerState<ChangePasswordPage> {
   }
 
   Future<void> _submit() async {
+    final auth = ref.read(authServiceProvider);
+    final sessionGeneration = auth.sessionGeneration;
     setState(() => _submitting = true);
     String? failure;
     var changed = false;
     try {
-      await ref.read(authServiceProvider).changePassword(
-            newPassword: _passwordController.text,
-            confirmPassword: _confirmController.text,
-          );
+      await auth.changePassword(
+        newPassword: _passwordController.text,
+        confirmPassword: _confirmController.text,
+      );
       changed = true;
     } on AuthException catch (error) {
       failure = error.message;
@@ -44,6 +49,7 @@ class _ChangePasswordPageState extends ConsumerState<ChangePasswordPage> {
       if (mounted) setState(() => _submitting = false);
     }
     if (!mounted) return;
+    if (!auth.isCurrentSession(sessionGeneration)) return;
     if (failure != null) {
       await showGoldDialog(
         context: context,
@@ -54,14 +60,34 @@ class _ChangePasswordPageState extends ConsumerState<ChangePasswordPage> {
       return;
     }
     if (!changed) return;
-    await showGoldDialog(
-      context: context,
-      kind: GoldDialogKind.success,
-      title: '成功',
-      message: '密码已修改，请重新登录',
+    await AuthenticatedSessionHost.requestExit(
+      context,
+      reason: SessionExitReason.manual,
+      sessionGeneration: sessionGeneration,
+      waitForRemote: true,
+      navigateToLogin: false,
     );
     if (!mounted) return;
-    context.go(AppRoutes.login);
+    if (ref.read(noBetAutoLogoutWatcherProvider).sessionActive) return;
+    await showFirstLoginSuccessDialog(
+      context: context,
+      sessionGeneration: sessionGeneration,
+    );
+    if (!mounted) return;
+    await AuthenticatedSessionHost.completeDeferredExit(
+      context,
+      sessionGeneration: sessionGeneration,
+    );
+    final sessionActive = ref
+        .read(noBetAutoLogoutWatcherProvider)
+        .sessionActive;
+    if (!mounted || sessionActive || auth.isCurrentSession(sessionGeneration)) {
+      return;
+    }
+    if (GoRouter.maybeOf(context) != null &&
+        GoRouterState.of(context).uri.path != AppRoutes.login) {
+      context.go(AppRoutes.login);
+    }
   }
 
   @override
@@ -203,8 +229,19 @@ class _SessionPageState extends ConsumerState<SessionPage> {
                 GoldButton(
                   label: '退出',
                   onPressed: () async {
-                    await ref.read(authServiceProvider).logout();
-                    if (context.mounted) context.go(AppRoutes.login);
+                    await AuthenticatedSessionHost.requestExit(
+                      context,
+                      reason: SessionExitReason.manual,
+                      sessionGeneration: ref
+                          .read(authServiceProvider)
+                          .sessionGeneration,
+                      waitForRemote: true,
+                    );
+                    if (context.mounted &&
+                        GoRouter.maybeOf(context) != null &&
+                        GoRouterState.of(context).uri.path != AppRoutes.login) {
+                      context.go(AppRoutes.login);
+                    }
                   },
                 ),
               ],

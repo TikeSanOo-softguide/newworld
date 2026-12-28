@@ -16,14 +16,15 @@ import '../../core/router/app_router.dart';
 import '../../core/storage/local_storage.dart';
 import '../../core/storage/secure_storage.dart';
 import '../auth/auth_service.dart';
+import '../auth/authenticated_session_host.dart';
 import '../lobby/desk_name.dart';
 import '../lobby/lobby_repository.dart';
 import '../lobby/models/lobby_round_result.dart';
 import '../lobby/realtime/desk_betting_clock.dart';
 import '../lobby/realtime/live_table_events.dart';
 import '../lobby/realtime/lobby_socket_service.dart';
+import '../lobby/realtime/lobby_watch_set.dart';
 import '../lobby/realtime/monotonic_clock.dart';
-import '../lobby/supported_desk_ids.dart';
 import 'desk_result_indicators.dart';
 import 'detail_status_notice.dart';
 import 'detail_sync_buffer.dart';
@@ -120,7 +121,13 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   late final LobbyRepository _lobby;
   late final MemberWhepPlayback _whep;
   late final SecureStorage _storage;
+  late final NoBetAutoLogoutWatcher _noBetWatcher;
+  late final LobbyWatchSet _watchSet;
+  late final AuthService _auth;
   late int _deskId;
+  late int _sessionGeneration;
+  final Object _detailOwner = Object();
+  int? _ownedActiveDeskId;
   String? _token;
   String? _csrfToken;
   BaccaratDeskDetail? _desk;
@@ -175,7 +182,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   bool _betsLoaded = false;
   bool _hasSeenSocketConnection = false;
   bool _socketWasLost = false;
-  bool _checkingSocketAuthentication = false;
   bool _refreshingLiveData = false;
   bool _panelClocksNeedResync = false;
   bool _countdownsPaused = false;
@@ -195,7 +201,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   StreamSubscription<LobbyDeskUpdate>? _deskUpdateSubscription;
   StreamSubscription<DeskCardSnapshot>? _cardSubscription;
   StreamSubscription<MemberBalanceChange>? _balanceSubscription;
-  StreamSubscription<MemberForceLogout>? _forceLogoutSubscription;
   DeskBettingClock _clock = const DeskBettingClock();
 
   /// Latest hand for this desk. Phase 4C draws it. This phase only stores it.
@@ -229,6 +234,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   @override
   void initState() {
     super.initState();
+    _noBetWatcher = ref.read(noBetAutoLogoutWatcherProvider.notifier);
+    _watchSet = ref.read(lobbyWatchSetProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
     _deskId = widget.deskId;
     _voices.bindDesk(_deskId);
@@ -240,12 +247,13 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _storage = ref.read(secureStorageProvider);
     _repository = BaccaratDetailRepository(_api);
     _socket = ref.read(lobbySocketServiceProvider);
+    _auth = ref.read(authServiceProvider);
+    _sessionGeneration = _auth.sessionGeneration;
     _resultSubscription = _socket.results.listen(_onResult);
     _statusSubscription = _socket.statuses.listen(_onSocketStatus);
     _deskUpdateSubscription = _socket.deskUpdates.listen(_onDeskUpdate);
     _cardSubscription = _socket.cardSnapshots.listen(_onCardSnapshot);
     _balanceSubscription = _socket.balanceChanges.listen(_onBalanceChange);
-    _forceLogoutSubscription = _socket.forceLogouts.listen(_onForceLogout);
     _awaitingNetworkRecoverySync = ref.read(networkConnectivityProvider).isOffline;
     unawaited(_loadChipDenominations());
     unawaited(_loadDetail());
@@ -264,10 +272,38 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     unawaited(_deskUpdateSubscription?.cancel());
     unawaited(_cardSubscription?.cancel());
     unawaited(_balanceSubscription?.cancel());
-    unawaited(_forceLogoutSubscription?.cancel());
-    unawaited(_setRoom('home'));
+    _releaseOwnedActiveDesk(defer: true);
     unawaited(_voicePlayback.dispose());
     super.dispose();
+  }
+
+  void _publishActiveDesk(int deskId) {
+    _ownedActiveDeskId = deskId;
+    _noBetWatcher.publishActiveDesk(deskId, _detailOwner);
+    _watchSet.declareDetailDesk(deskId, owner: _detailOwner);
+  }
+
+  void _releaseOwnedActiveDesk({bool defer = false}) {
+    final owned = _ownedActiveDeskId;
+    _ownedActiveDeskId = null;
+    void finish() {
+      if (owned != null) {
+        _noBetWatcher.releaseActiveDesk(owned, owner: _detailOwner);
+        _watchSet.releaseDetailDesk(owned, owner: _detailOwner);
+      }
+      if (!_isCurrentSession()) return;
+      final remaining = _watchSet.currentDetailDeskId;
+      unawaited(
+        _setRoom(remaining != null && remaining > 0 ? '$remaining' : 'home'),
+      );
+    }
+
+    if (defer) {
+      // Riverpod forbids provider writes during dispose/unmount.
+      scheduleMicrotask(finish);
+      return;
+    }
+    finish();
   }
 
   Future<void> _loadDetail({
@@ -308,7 +344,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       } catch (_) {
         userId = _memberUserId;
       }
-      if (!mounted || !_syncGate.isCurrent(generation)) return;
+      if (!mounted ||
+          !_syncGate.isCurrent(generation) ||
+          !_isCurrentSession()) {
+        return;
+      }
       _memberUserId = userId;
 
       final profileRead = ++_profileRead;
@@ -327,7 +367,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         _repository.getRoundStatus(requestedDeskId, token),
         _repository.getProfile(token),
       ]);
-      if (!mounted || !_syncGate.isCurrent(generation)) {
+      if (!mounted ||
+          !_syncGate.isCurrent(generation) ||
+          !_isCurrentSession()) {
         releaseLoadProfileRead();
         return;
       }
@@ -350,7 +392,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           httpRoundId: desk.lastRoundId,
         ),
       );
-      if (!mounted || !_syncGate.isCurrent(generation)) {
+      if (!mounted ||
+          !_syncGate.isCurrent(generation) ||
+          !_isCurrentSession()) {
         releaseLoadProfileRead();
         return;
       }
@@ -443,7 +487,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           if (_settlementMotionTimer == null) _clearSettlementMotion();
         }
       });
-      ref.read(noBetAutoLogoutWatcherProvider.notifier).setActiveDesk(_deskId);
+      _publishActiveDesk(_deskId);
       _awaitingNetworkRecoverySync = false;
       _syncCountdownTicker();
       if (phrase != null) _armStatusPhrase();
@@ -467,13 +511,17 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           );
       unawaited(_setRoom('$_deskId'));
       unawaited(_loadTrialFlag());
-      _connectSharedSocket(token);
+      _declareDetailWatch();
       await _loadOpenRoundAmounts(
         token,
         desk.lastRoundId,
         generation: generation,
       );
-      if (!mounted || !_syncGate.isCurrent(generation)) return;
+      if (!mounted ||
+          !_syncGate.isCurrent(generation) ||
+          !_isCurrentSession()) {
+        return;
+      }
       _drainBuffered(keepCards: showHand, generation: generation);
       committed = true;
     } on ApiException catch (error) {
@@ -627,18 +675,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     }
   }
 
-  void _connectSharedSocket(String token) {
-    final snapshot = ref.read(lobbyPreloadProvider);
-    final sessionActive = ref
-        .read(noBetAutoLogoutWatcherProvider)
-        .sessionActive;
-    final deskIds = supportedLobbyDeskIds(snapshot, activeDeskId: _deskId);
-    _socket.connect(
-      token: token,
-      deskIds: deskIds,
-      diagnosticCaller: 'game_table_detail_page',
-      diagnosticSessionActive: sessionActive,
-    );
+  void _declareDetailWatch() {
+    _watchSet.declareDetailDesk(_deskId, owner: _detailOwner);
   }
 
   void _onResult(LobbyRoundResult result) {
@@ -1142,49 +1180,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     } else if (_hasSeenSocketConnection) {
       _socketWasLost = true;
     }
-    if (status.authenticationFailed) {
-      unawaited(_verifySocketAuthentication());
-    }
-  }
-
-  Future<void> _verifySocketAuthentication() async {
-    if (_checkingSocketAuthentication || !mounted) return;
-    _checkingSocketAuthentication = true;
-    try {
-      final token = await _storage.getAuthToken();
-      if (token == null || token.isEmpty) {
-        await ref.read(authServiceProvider).logout();
-        if (mounted) context.go(AppRoutes.login);
-        return;
-      }
-      await _lobby.verify(token);
-      if (mounted) {
-        setState(() => _socketError = '身份验证失败，请重新登录');
-      }
-    } on ApiException catch (error) {
-      if (error.code == 'SESSION_SUPERSEDED' ||
-          error.statusCode == 401 ||
-          error.statusCode == 403) {
-        await _handleAuthError(error);
-      } else if (mounted) {
-        setState(() => _socketError = '无法验证实时连接，请稍后重试');
-      }
-    } on TimeoutException {
-      if (mounted && !ref.read(networkConnectivityProvider).isOffline) {
-        setState(() => _socketError = '实时连接身份验证超时');
-      }
-    } on http.ClientException {
-      if (mounted && !ref.read(networkConnectivityProvider).isOffline) {
-        setState(() => _socketError = '无法验证实时连接');
-      }
-    } catch (error) {
-      debugPrint(
-        '[BaccaratDetail] socket authentication verification failed: '
-        '${error.runtimeType}',
-      );
-      if (mounted) setState(() => _socketError = '无法读取登录凭证');
-    } finally {
-      _checkingSocketAuthentication = false;
+    if (status.authenticationFailed && mounted) {
+      setState(() => _socketError = '身份验证失败，请重新登录');
     }
   }
 
@@ -1373,10 +1370,17 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _applyBalance(num balance, {required String stage}) {
+    if (!_isCurrentSession()) return;
     _balanceRevision++;
     setState(() => _balance = balance);
-    unawaited(_storage.setBalance(balance.toString()));
+    unawaited(_writeBalance(balance));
     _traceBalance(stage, next: balance);
+  }
+
+  Future<void> _writeBalance(num balance) async {
+    if (!_isCurrentSession()) return;
+    await _storage.setBalance(balance.toString());
+    if (!_isCurrentSession()) return;
   }
 
   void _traceBalance(
@@ -1436,18 +1440,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     });
   }
 
-  void _onForceLogout(MemberForceLogout logout) {
-    if (!mounted || logout.userId != _memberUserId) return;
-    if (!_socket.claimForceLogout(logout)) return;
-    unawaited(_leaveAfterForceLogout());
-  }
-
-  Future<void> _leaveAfterForceLogout() async {
-    await ref.read(authServiceProvider).logout();
-    if (!mounted) return;
-    context.go(AppRoutes.login);
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
@@ -1465,7 +1457,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _resumeCountdowns();
     if (_token == null) return;
     _panelClocksNeedResync = true;
-    if (!_socket.connected) _connectSharedSocket(_token!);
     unawaited(_refreshLiveData());
   }
 
@@ -1532,10 +1523,14 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     if (removed && mounted) setState(() {});
   }
 
+  bool _isCurrentSession() => _auth.isCurrentSession(_sessionGeneration);
+
   Future<void> _setRoom(String room) async {
+    if (!_isCurrentSession()) return;
     final token = _token ?? await _storage.getAuthToken();
-    if (token == null || token.isEmpty) return;
+    if (!_isCurrentSession() || token == null || token.isEmpty) return;
     final csrf = _csrfToken ?? await _storage.getCsrfToken();
+    if (!_isCurrentSession()) return;
     try {
       await _lobby.updateRoom(token: token, csrfToken: csrf, room: room);
     } on ApiException catch (error) {
@@ -1597,8 +1592,14 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         error.statusCode != 403) {
       return false;
     }
-    await ref.read(authServiceProvider).logout();
-    if (mounted) context.go(AppRoutes.login);
+    if (!_isCurrentSession()) return true;
+    await AuthenticatedSessionHost.requestExit(
+      context,
+      reason: error.code == 'SESSION_SUPERSEDED'
+          ? SessionExitReason.superseded
+          : SessionExitReason.authenticationExpired,
+      sessionGeneration: _sessionGeneration,
+    );
     return true;
   }
 
@@ -2078,7 +2079,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         if (_pendingBets.isEmpty) _pendingRoundId = null;
       });
       if (applyRemaining) {
-        await _storage.setBalance(result.remainingBalance.toString());
+        await _writeBalance(result.remainingBalance);
       }
       _traceBalance(
         applyRemaining
@@ -2329,7 +2330,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         }
       });
       if (stillThisDesk && applyBalance) {
-        await _storage.setBalance(_balance.toString());
+        await _writeBalance(_balance);
       }
       if (stillThisDesk) {
         _traceBalance(
@@ -2435,6 +2436,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       await _exitLandscapeVideo();
     }
     if (!mounted) return;
+    _releaseOwnedActiveDesk();
     if (context.canPop()) {
       context.pop();
     } else {
@@ -2452,9 +2454,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       } else if (next.isOnline && previous?.isOnline != true) {
         _clearNetworkErrors();
         _panelClocksNeedResync = true;
-        if (_token != null && !_socket.connected) {
-          _connectSharedSocket(_token!);
-        }
         if (_desk == null) {
           unawaited(_loadDetail());
         } else {
@@ -2606,7 +2605,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         _MessageBanner(
           message: '实时连接异常：$_socketError',
           onRetry: () =>
-              _token == null ? _loadDetail() : _connectSharedSocket(_token!),
+              _token == null ? _loadDetail() : _watchSet.requestSync(),
         ),
       if (_betsError != null)
         _MessageBanner(

@@ -13,6 +13,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_dialog.dart';
 import '../../core/widgets/common_notice_modal.dart';
 import '../auth/auth_service.dart';
+import '../auth/authenticated_session_host.dart';
 import '../auth/no_bet_auto_logout_watcher.dart';
 import 'desk_session_state.dart';
 import 'models/lobby_dashboard_data.dart';
@@ -20,8 +21,8 @@ import 'models/lobby_round_result.dart';
 import 'roadmap/roadmap_calculations.dart';
 import 'roadmap/roadmap_models.dart';
 import 'realtime/desk_betting_clock.dart';
-import 'realtime/live_table_events.dart';
 import 'realtime/lobby_socket_service.dart';
+import 'realtime/lobby_watch_set.dart';
 import 'realtime/monotonic_clock.dart';
 import 'supported_desk_ids.dart';
 import 'widgets/lobby_dashboard_widgets.dart';
@@ -49,6 +50,8 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   String? _realtimeError;
   Map<int, DeskCountdown> _rounds = {};
   late final LobbySocketService _lobbySocket;
+  late final LobbyWatchSet _watchSet;
+  Set<int> _declaredLobbyDeskIds = const <int>{};
   late final MonotonicClock _monotonicClock = ref.read(monotonicClockProvider);
   late final DeskCountdownTicker _countdownTicker = DeskCountdownTicker(
     onTick: _tickCountdowns,
@@ -57,24 +60,24 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   StreamSubscription<LobbySocketStatus>? _socketStatusSubscription;
   StreamSubscription<String>? _protocolErrorSubscription;
   StreamSubscription<LobbyDeskUpdate>? _deskUpdateSubscription;
-  StreamSubscription<MemberForceLogout>? _forceLogoutSubscription;
   final Map<int, DeskBettingClock> _clocks = {};
   final Map<int, int> _clockRevisions = {};
   final Set<int> _pendingSessionRefresh = {};
   bool _refreshingSessions = false;
   bool _syncingResults = false;
   bool _resyncRequested = false;
-  bool _checkingSocketAuth = false;
   bool _hasSeenSocketConnection = false;
   bool _socketWasLost = false;
   bool _roundStatusResyncPending = false;
   bool _countdownsPaused = false;
+  bool _openingDesk = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _lobbySocket = ref.read(lobbySocketServiceProvider);
+    _watchSet = ref.read(lobbyWatchSetProvider.notifier);
     _resultSubscription = _lobbySocket.results.listen((result) {
       if (!mounted) return;
       ref.read(lobbyPreloadProvider.notifier).upsertResult(result);
@@ -114,9 +117,6 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         _requestDeskSessionRefresh(update.deskId);
       }
     });
-    _forceLogoutSubscription = _lobbySocket.forceLogouts.listen((logout) {
-      unawaited(_onForceLogout(logout));
-    });
     _socketStatusSubscription = _lobbySocket.statuses.listen((status) {
       if (!mounted) return;
       if (status.connected) {
@@ -145,7 +145,6 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
           );
           if (status.authenticationFailed) {
             setState(() => _realtimeError = '实时连接身份验证失败，请重新登录');
-            unawaited(_verifySocketAuthentication());
           } else if (ref.read(noBetAutoLogoutWatcherProvider).sessionActive) {
             setState(() => _realtimeError = '实时连接失败：${status.error}，正在尝试重新连接');
           } else {
@@ -179,7 +178,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       _pauseCountdowns();
     } else if (state == AppLifecycleState.resumed) {
       _resumeCountdowns();
-      unawaited(_connectLobbySocket());
+      _declareLobbyWatch();
     }
   }
 
@@ -191,43 +190,45 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     unawaited(_socketStatusSubscription?.cancel());
     unawaited(_protocolErrorSubscription?.cancel());
     unawaited(_deskUpdateSubscription?.cancel());
-    unawaited(_forceLogoutSubscription?.cancel());
+    // Riverpod forbids provider writes during dispose/unmount.
+    final ownedLobbyDeskIds = _declaredLobbyDeskIds;
+    scheduleMicrotask(() => _watchSet.releaseLobbyDesks(ownedLobbyDeskIds));
     super.dispose();
   }
 
-  Future<void> _onForceLogout(MemberForceLogout logout) async {
-    if (!mounted) return;
-    int? userId;
-    try {
-      userId = int.tryParse(
-        (await ref.read(secureStorageProvider).getUserId()) ?? '',
-      );
-    } catch (_) {
-      return;
-    }
-    if (!mounted || userId != logout.userId) return;
-    if (!_lobbySocket.claimForceLogout(logout)) return;
-    await ref.read(authServiceProvider).logout();
-    if (!mounted) return;
-    context.go(AppRoutes.login);
+  int _captureSession() => ref.read(authServiceProvider).sessionGeneration;
+
+  bool _isCurrentSession(int generation) =>
+      ref.read(authServiceProvider).isCurrentSession(generation);
+
+  Future<void> _requestSessionExit({
+    required SessionExitReason reason,
+    required int sessionGeneration,
+  }) {
+    return AuthenticatedSessionHost.requestExit(
+      context,
+      reason: reason,
+      sessionGeneration: sessionGeneration,
+    );
   }
 
   Future<void> _loadMember() async {
+    final sessionGeneration = _captureSession();
     final storage = ref.read(secureStorageProvider);
     final account = await storage.getAccount() ?? '';
     final balance = await storage.getBalance();
     final trial = await storage.getTrialUser();
-    if (!mounted) return;
+    if (!mounted || !_isCurrentSession(sessionGeneration)) return;
     setState(() {
       _account = account;
       _balance = balance;
       _trial = trial;
     });
     final kicked = await _syncLobby();
-    if (!mounted || kicked) return;
+    if (!mounted || kicked || !_isCurrentSession(sessionGeneration)) return;
     await _loadMemberProfile();
-    if (!mounted) return;
-    await _connectLobbySocket();
+    if (!mounted || !_isCurrentSession(sessionGeneration)) return;
+    _declareLobbyWatch();
     if (!mounted) return;
     if (!widget.showNotice || _noticeShown) return;
     _noticeShown = true;
@@ -243,32 +244,39 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   }
 
   Future<bool> _syncLobby() async {
+    final sessionGeneration = _captureSession();
     final storage = ref.read(secureStorageProvider);
     final lobby = ref.read(lobbyRepositoryProvider);
     final token = await storage.getAuthToken();
     final csrf = await storage.getCsrfToken();
+    if (!_isCurrentSession(sessionGeneration)) return false;
     if (token == null || token.isEmpty) return false;
     try {
       await lobby.verify(token);
     } on ApiException catch (error) {
+      if (!_isCurrentSession(sessionGeneration)) return true;
       if (error.code == 'SESSION_SUPERSEDED') {
-        await _kickSuperseded(error.supersededIp);
+        await _kickSuperseded(error.supersededIp, sessionGeneration);
         return true;
       }
       if (error.statusCode == 401 || error.statusCode == 403) {
-        await ref.read(authServiceProvider).logout();
-        if (mounted) context.go(AppRoutes.login);
+        await _requestSessionExit(
+          reason: SessionExitReason.authenticationExpired,
+          sessionGeneration: sessionGeneration,
+        );
         return true;
       }
       return false;
     } catch (_) {
       return false;
     }
+    if (!_isCurrentSession(sessionGeneration)) return false;
     try {
       await lobby.updateRoom(token: token, csrfToken: csrf, room: 'home');
     } on ApiException catch (error) {
+      if (!_isCurrentSession(sessionGeneration)) return true;
       if (error.code == 'SESSION_SUPERSEDED') {
-        await _kickSuperseded(error.supersededIp);
+        await _kickSuperseded(error.supersededIp, sessionGeneration);
         return true;
       }
     } catch (_) {}
@@ -276,8 +284,9 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     return false;
   }
 
-  Future<void> _kickSuperseded(String? ip) async {
+  Future<void> _kickSuperseded(String? ip, int sessionGeneration) async {
     if (_kicking) return;
+    if (!_isCurrentSession(sessionGeneration)) return;
     _kicking = true;
     final where = ip?.trim() ?? '';
     final message = where.isEmpty
@@ -291,34 +300,24 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         message: message,
       );
     }
-    await ref.read(authServiceProvider).logout();
-    if (mounted) context.go(AppRoutes.login);
+    if (!_isCurrentSession(sessionGeneration)) return;
+    await _requestSessionExit(
+      reason: SessionExitReason.superseded,
+      sessionGeneration: sessionGeneration,
+    );
   }
 
-  Future<void> _connectLobbySocket() async {
-    final token = await ref.read(secureStorageProvider).getAuthToken();
+  void _declareLobbyWatch() {
     if (!mounted) return;
-    if (token == null || token.isEmpty) {
-      debugPrint('[LobbySocket] not connecting: no stored auth token');
-      return;
-    }
     final snapshot = ref.read(lobbyPreloadProvider);
-    final sessionState = ref.read(noBetAutoLogoutWatcherProvider);
-    final deskIds = supportedLobbyDeskIds(
-      snapshot,
-      activeDeskId: sessionState.activeDeskId,
-    );
+    final deskIds = supportedLobbyDeskIds(snapshot);
     debugPrint(
       '[LobbySocket] t=${socketDiagnosticTimestamp()} '
-      'lobby connect requested '
+      'lobby watch declared '
       'deskCount=${deskIds.length}',
     );
-    _lobbySocket.connect(
-      token: token,
-      deskIds: deskIds,
-      diagnosticCaller: 'lobby_page',
-      diagnosticSessionActive: sessionState.sessionActive,
-    );
+    _declaredLobbyDeskIds = deskIds;
+    _watchSet.declareLobbyDesks(deskIds);
     if (_lobbySocket.connected) unawaited(_synchronizeDeskResults());
   }
 
@@ -328,9 +327,11 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       return;
     }
     _syncingResults = true;
+    final sessionGeneration = _captureSession();
     try {
       final storage = ref.read(secureStorageProvider);
       final token = await storage.getAuthToken();
+      if (!_isCurrentSession(sessionGeneration)) return;
       if (token == null || token.isEmpty) return;
       final rawDesks = await ref.read(lobbyRepositoryProvider).getDesks(token);
       if (rawDesks == null) {
@@ -359,7 +360,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         sessionIds[deskId] = session is Map ? _asInt(session['id']) : null;
         lastRounds[deskId] = rawDesk['last_round'];
       }
-      if (!mounted) return;
+      if (!mounted || !_isCurrentSession(sessionGeneration)) return;
       debugPrint(
         '[LobbySocket] desk history synchronized '
         'deskCount=${histories.length} '
@@ -377,11 +378,15 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         '[LobbySocket] desk history API failed '
         'status=${error.statusCode} code=${error.code} message=${error.message}',
       );
-      if (error.code == 'SESSION_SUPERSEDED') {
-        await _kickSuperseded(error.supersededIp);
+      if (!_isCurrentSession(sessionGeneration)) {
+        return;
+      } else if (error.code == 'SESSION_SUPERSEDED') {
+        await _kickSuperseded(error.supersededIp, sessionGeneration);
       } else if (error.statusCode == 401 || error.statusCode == 403) {
-        await ref.read(authServiceProvider).logout();
-        if (mounted) context.go(AppRoutes.login);
+        await _requestSessionExit(
+          reason: SessionExitReason.authenticationExpired,
+          sessionGeneration: sessionGeneration,
+        );
       } else if (mounted) {
         setState(() => _realtimeError = '桌台结果同步失败');
       }
@@ -430,11 +435,15 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   }
 
   Future<void> _refreshDeskSessions(Set<int> deskIds) async {
+    final sessionGeneration = _captureSession();
     final token = await ref.read(secureStorageProvider).getAuthToken();
+    if (!_isCurrentSession(sessionGeneration)) return;
     if (token == null || token.isEmpty || deskIds.isEmpty) return;
     try {
       final rawDesks = await ref.read(lobbyRepositoryProvider).getDesks(token);
-      if (rawDesks == null || !mounted) return;
+      if (rawDesks == null || !mounted || !_isCurrentSession(sessionGeneration)) {
+        return;
+      }
       final sessions = <int, Object?>{};
       final lastRounds = <int, Object?>{};
       for (final rawDesk in rawDesks) {
@@ -453,54 +462,17 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         '[LobbySocket] desk session refresh failed '
         'status=${error.statusCode} message=${error.message}',
       );
+      if (!_isCurrentSession(sessionGeneration)) return;
       if (error.code == 'SESSION_SUPERSEDED') {
-        await _kickSuperseded(error.supersededIp);
+        await _kickSuperseded(error.supersededIp, sessionGeneration);
       }
     } catch (error) {
       debugPrint('[LobbySocket] desk session refresh failed: $error');
     }
   }
 
-  Future<void> _verifySocketAuthentication() async {
-    if (_checkingSocketAuth) return;
-    _checkingSocketAuth = true;
-    try {
-      final token = await ref.read(secureStorageProvider).getAuthToken();
-      if (token == null || token.isEmpty) {
-        await ref.read(authServiceProvider).logout();
-        if (mounted) context.go(AppRoutes.login);
-        return;
-      }
-      await ref.read(lobbyRepositoryProvider).verify(token);
-      if (mounted) {
-        setState(() => _realtimeError = '实时连接身份验证失败，请重新登录');
-      }
-    } on ApiException catch (error) {
-      if (error.code == 'SESSION_SUPERSEDED') {
-        await _kickSuperseded(error.supersededIp);
-      } else if (error.statusCode == 401 || error.statusCode == 403) {
-        await ref.read(authServiceProvider).logout();
-        if (mounted) context.go(AppRoutes.login);
-      } else if (mounted) {
-        setState(() => _realtimeError = '无法验证实时连接，请稍后重试');
-      }
-    } on TimeoutException catch (error) {
-      debugPrint('Socket authentication verification timed out: $error');
-      if (mounted) setState(() => _realtimeError = '实时连接身份验证超时');
-    } on http.ClientException catch (error) {
-      debugPrint('Socket authentication verification failed: $error');
-      if (mounted) setState(() => _realtimeError = '无法验证实时连接');
-    } catch (error) {
-      debugPrint(
-        'Socket authentication verification failed: ${error.runtimeType}',
-      );
-      if (mounted) setState(() => _realtimeError = '无法读取登录凭证');
-    } finally {
-      _checkingSocketAuth = false;
-    }
-  }
-
   Future<void> _loadRoundStatus(LobbyRepository lobby, String token) async {
+    final sessionGeneration = _captureSession();
     final desks = ref.read(lobbyPreloadProvider).desks;
     final next = Map<int, DeskCountdown>.of(_rounds);
     final revisions = <int, int>{};
@@ -547,8 +519,9 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
                 status == 'betting',
           );
         } on ApiException catch (error) {
+          if (!_isCurrentSession(sessionGeneration)) return;
           if (error.code == 'SESSION_SUPERSEDED') {
-            await _kickSuperseded(error.supersededIp);
+            await _kickSuperseded(error.supersededIp, sessionGeneration);
             return;
           }
           failed = true;
@@ -578,29 +551,37 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   }
 
   Future<void> _refreshLobby() async {
+    final sessionGeneration = _captureSession();
     final snapshot = await ref
         .read(preloadLoaderProvider)
         .load(onProgress: (_, _) {});
-    if (!mounted) return;
+    if (!mounted || !_isCurrentSession(sessionGeneration)) return;
     ref.read(lobbyPreloadProvider.notifier).replace(snapshot);
-    await _connectLobbySocket();
-    if (!mounted) return;
+    _declareLobbyWatch();
+    if (!mounted || !_isCurrentSession(sessionGeneration)) return;
 
     final token = await ref.read(secureStorageProvider).getAuthToken();
+    if (!_isCurrentSession(sessionGeneration)) return;
     if (token != null && token.isNotEmpty) {
       await _loadRoundStatus(ref.read(lobbyRepositoryProvider), token);
+      if (!_isCurrentSession(sessionGeneration)) return;
       await _loadMemberProfile();
     }
   }
 
   Future<void> _openBaccaratDesk(int deskId) async {
+    if (_openingDesk) return;
+    _openingDesk = true;
     _pauseCountdowns();
     try {
       await context.pushNamed<void>(
         'baccaratDetail',
         pathParameters: {'deskId': '$deskId'},
       );
+    } catch (error) {
+      debugPrint('Lobby could not open desk $deskId: ${error.runtimeType}');
     } finally {
+      _openingDesk = false;
       if (mounted) _resumeCountdowns();
     }
     if (!mounted) return;
@@ -617,14 +598,17 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   }
 
   Future<void> _loadMemberProfile() async {
+    final sessionGeneration = _captureSession();
     final storage = ref.read(secureStorageProvider);
     final token = await storage.getAuthToken();
+    if (!_isCurrentSession(sessionGeneration)) return;
     if (token == null || token.isEmpty) return;
 
     try {
       final response = await ref
           .read(lobbyRepositoryProvider)
           .getProfile(token);
+      if (!_isCurrentSession(sessionGeneration)) return;
       final data = response['data'];
       final profile = data is Map ? data['user'] : null;
       if (profile is! Map) {
@@ -642,11 +626,13 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
       if (account != null && account.isNotEmpty) {
         await storage.setAccount(account);
       }
+      if (!_isCurrentSession(sessionGeneration)) return;
       if (balance != null && balance.isNotEmpty) {
         await storage.setBalance(balance);
       }
+      if (!_isCurrentSession(sessionGeneration)) return;
       await storage.setTrialUser(trial);
-      if (!mounted) return;
+      if (!mounted || !_isCurrentSession(sessionGeneration)) return;
       setState(() {
         _account = account ?? _account;
         _balance = balance ?? _balance;
@@ -654,8 +640,9 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         _profileError = null;
       });
     } on ApiException catch (error) {
+      if (!_isCurrentSession(sessionGeneration)) return;
       if (error.code == 'SESSION_SUPERSEDED') {
-        await _kickSuperseded(error.supersededIp);
+        await _kickSuperseded(error.supersededIp, sessionGeneration);
       } else if (mounted) {
         setState(() => _profileError = error.message);
       }
@@ -728,7 +715,10 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
                     LobbyStateMessage(
                       message: _realtimeError!,
                       error: true,
-                      onRetry: () => _connectLobbySocket(),
+                      onRetry: () {
+                        _declareLobbyWatch();
+                        _watchSet.requestSync();
+                      },
                     ),
                   if (lobbyLoadFailed && desks.isNotEmpty)
                     LobbyStateMessage(

@@ -7,6 +7,8 @@ import '../../core/router/app_router.dart';
 import '../../core/theme/app_theme.dart';
 import 'agreement_repository.dart';
 import 'auth_service.dart';
+import 'authenticated_session_host.dart';
+import 'no_bet_auto_logout_watcher.dart';
 
 /// Member site agreement shown after a successful returning login.
 class AgreementPage extends ConsumerStatefulWidget {
@@ -31,11 +33,25 @@ class _AgreementPageState extends ConsumerState<AgreementPage> {
 
   Future<void> _reject() async {
     if (_rejecting) return;
+    final sessionGeneration = ref.read(authServiceProvider).sessionGeneration;
     setState(() => _rejecting = true);
     try {
-      await ref.read(authServiceProvider).logout();
+      await AuthenticatedSessionHost.requestExit(
+        context,
+        reason: SessionExitReason.manual,
+        sessionGeneration: sessionGeneration,
+        waitForRemote: true,
+      );
     } finally {
-      if (mounted) {
+      final auth = ref.read(authServiceProvider);
+      final sessionActive = ref
+          .read(noBetAutoLogoutWatcherProvider)
+          .sessionActive;
+      if (mounted &&
+          !sessionActive &&
+          !auth.isCurrentSession(sessionGeneration) &&
+          GoRouter.maybeOf(context) != null &&
+          GoRouterState.of(context).uri.path != AppRoutes.login) {
         context.go(AppRoutes.login);
       }
     }

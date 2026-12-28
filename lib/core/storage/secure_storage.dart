@@ -95,11 +95,6 @@ class SecureStorage {
     ]);
   }
 
-  Future<bool> hasValidSession() async {
-    final token = await getAuthToken();
-    return token != null && token.isNotEmpty;
-  }
-
   Future<void> _write(String key, String? value) async {
     if (value == null || value.isEmpty) {
       await _storage.delete(key: key);

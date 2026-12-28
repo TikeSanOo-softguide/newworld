@@ -8,6 +8,15 @@ import '../lobby/realtime/lobby_socket_service.dart';
 
 const noBetAutoLogoutThreshold = 10;
 
+final Object _defaultActiveDeskOwner = Object();
+
+class _ActiveDeskOwner {
+  _ActiveDeskOwner(this.owner, this.deskId);
+
+  final Object owner;
+  int deskId;
+}
+
 final noBetAutoLogoutWatcherProvider =
     NotifierProvider<NoBetAutoLogoutWatcher, NoBetAutoLogoutState>(
       NoBetAutoLogoutWatcher.new,
@@ -54,6 +63,7 @@ class NoBetAutoLogoutState {
 class NoBetAutoLogoutWatcher extends Notifier<NoBetAutoLogoutState> {
   StreamSubscription<LobbyRoundResult>? _resultSubscription;
   final LinkedHashSet<String> _processedResults = LinkedHashSet<String>();
+  final List<_ActiveDeskOwner> _activeDeskOwners = <_ActiveDeskOwner>[];
   int? _activeDeskId;
   int? _memberUserId;
   String? _sessionToken;
@@ -81,6 +91,7 @@ class NoBetAutoLogoutWatcher extends Notifier<NoBetAutoLogoutState> {
         token != _sessionToken || memberUserId != _memberUserId;
     if (isNewSession) {
       _processedResults.clear();
+      _activeDeskOwners.clear();
       _activeDeskId = null;
       state = NoBetAutoLogoutState(sessionActive: true);
     } else {
@@ -96,17 +107,69 @@ class NoBetAutoLogoutWatcher extends Notifier<NoBetAutoLogoutState> {
   }
 
   void setActiveDesk(int? deskId) {
-    if (!_sessionActive) return;
+    if (!ref.mounted || !_sessionActive) return;
     final validDeskId = deskId != null && deskId > 0 ? deskId : null;
-    _activeDeskId = validDeskId;
+    if (validDeskId == null) {
+      _activeDeskOwners.clear();
+      _publishActiveDesk(null);
+      return;
+    }
+    _upsertActiveDeskOwner(_defaultActiveDeskOwner, validDeskId);
+  }
+
+  void publishActiveDesk(int deskId, Object owner) {
+    if (!ref.mounted || !_sessionActive || deskId <= 0) return;
+    _upsertActiveDeskOwner(owner, deskId);
+  }
+
+  /// Clears [deskId] only when this session still owns that published desk.
+  /// A later Detail instance may already have published a newer desk.
+  /// An owner identity keeps another same-desk Detail published.
+  void releaseActiveDesk(int deskId, {Object? owner}) {
+    if (!ref.mounted || !_sessionActive) return;
+    if (owner != null) {
+      final index = _activeDeskOwners.indexWhere(
+        (entry) => identical(entry.owner, owner),
+      );
+      if (index < 0) return;
+      _activeDeskOwners.removeAt(index);
+      _publishActiveDesk(
+        _activeDeskOwners.isEmpty ? null : _activeDeskOwners.last.deskId,
+      );
+      return;
+    }
+    if (_activeDeskId != deskId) return;
+    final index = _activeDeskOwners.indexWhere(
+      (entry) => identical(entry.owner, _defaultActiveDeskOwner),
+    );
+    if (index >= 0) {
+      _activeDeskOwners.removeAt(index);
+      _publishActiveDesk(
+        _activeDeskOwners.isEmpty ? null : _activeDeskOwners.last.deskId,
+      );
+      return;
+    }
+    _activeDeskOwners.clear();
+    _publishActiveDesk(null);
+  }
+
+  void _upsertActiveDeskOwner(Object owner, int deskId) {
+    _activeDeskOwners.removeWhere((entry) => identical(entry.owner, owner));
+    _activeDeskOwners.add(_ActiveDeskOwner(owner, deskId));
+    _publishActiveDesk(deskId);
+  }
+
+  void _publishActiveDesk(int? deskId) {
+    _activeDeskId = deskId;
     state = state.copyWith(
-      activeDeskId: validDeskId,
-      clearActiveDesk: validDeskId == null,
+      activeDeskId: deskId,
+      clearActiveDesk: deskId == null,
     );
   }
 
   void stopSession() {
     _sessionActive = false;
+    _activeDeskOwners.clear();
     _activeDeskId = null;
     _memberUserId = null;
     _sessionToken = null;

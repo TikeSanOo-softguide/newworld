@@ -12,16 +12,119 @@ import '../../core/storage/secure_storage.dart';
 import '../lobby/lobby_repository.dart';
 import '../lobby/realtime/lobby_socket_service.dart';
 import '../lobby/realtime/live_table_events.dart';
-import '../lobby/supported_desk_ids.dart';
+import '../lobby/realtime/lobby_watch_set.dart';
 import '../preload/lobby_preload.dart';
 import 'auth_service.dart';
 import 'no_bet_auto_logout_watcher.dart';
 import 'widgets/no_bet_auto_logout_dialog.dart';
 
+enum SessionExitReason {
+  manual,
+  noBet,
+  forced,
+  authenticationExpired,
+  superseded,
+}
+
 class AuthenticatedSessionHost extends ConsumerStatefulWidget {
   const AuthenticatedSessionHost({required this.child, super.key});
 
   final Widget child;
+
+  static Future<void> requestExit(
+    BuildContext context, {
+    required SessionExitReason reason,
+    int? sessionGeneration,
+    bool? waitForRemote,
+    bool navigateToLogin = true,
+  }) {
+    final host = context
+        .findAncestorStateOfType<_AuthenticatedSessionHostState>();
+    if (host != null) {
+      return host.requestExit(
+        reason: reason,
+        sessionGeneration: sessionGeneration,
+        waitForRemote: waitForRemote,
+        navigateToLogin: navigateToLogin,
+      );
+    }
+    return _fallbackExit(
+      context,
+      sessionGeneration: sessionGeneration,
+      waitForRemote: waitForRemote ?? _defaultWaitForRemote(reason),
+      navigateToLogin: navigateToLogin,
+    );
+  }
+
+  /// Completes a deferred shell exit after cleanup. Does not log out again.
+  static Future<void> completeDeferredExit(
+    BuildContext context, {
+    required int sessionGeneration,
+  }) async {
+    final host = context
+        .findAncestorStateOfType<_AuthenticatedSessionHostState>();
+    if (host != null) {
+      host.completeDeferredExit(sessionGeneration: sessionGeneration);
+      return;
+    }
+    _fallbackCompleteDeferredExit(
+      context,
+      sessionGeneration: sessionGeneration,
+    );
+  }
+
+  static bool _defaultWaitForRemote(SessionExitReason reason) {
+    return switch (reason) {
+      SessionExitReason.manual || SessionExitReason.noBet => false,
+      SessionExitReason.forced ||
+      SessionExitReason.authenticationExpired ||
+      SessionExitReason.superseded => true,
+    };
+  }
+
+  static Future<void> _fallbackExit(
+    BuildContext context, {
+    required int? sessionGeneration,
+    required bool waitForRemote,
+    required bool navigateToLogin,
+  }) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final auth = container.read(authServiceProvider);
+    final generation = sessionGeneration ?? auth.sessionGeneration;
+    try {
+      await auth.logout(
+        waitForRemote: waitForRemote,
+        sessionGeneration: generation,
+      );
+    } catch (error) {
+      debugPrint('Authenticated session logout failed: ${error.runtimeType}');
+    }
+    if (!navigateToLogin || !context.mounted) return;
+    _fallbackNavigateIfExited(context, generation);
+  }
+
+  static void _fallbackCompleteDeferredExit(
+    BuildContext context, {
+    required int sessionGeneration,
+  }) {
+    _fallbackNavigateIfExited(context, sessionGeneration);
+  }
+
+  static void _fallbackNavigateIfExited(
+    BuildContext context,
+    int sessionGeneration,
+  ) {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final auth = container.read(authServiceProvider);
+    final sessionActive = container
+        .read(noBetAutoLogoutWatcherProvider)
+        .sessionActive;
+    if (sessionActive || !context.mounted) return;
+    if (!auth.isCurrentSession(sessionGeneration) &&
+        (auth.isSessionExiting || !sessionActive)) {
+      context.go(AppRoutes.login);
+    }
+  }
 
   @override
   ConsumerState<AuthenticatedSessionHost> createState() =>
@@ -41,6 +144,10 @@ class _AuthenticatedSessionHostState
   bool _networkRecoveryPending = false;
   bool _checkingSocketAuthentication = false;
   bool _logoutProcessing = false;
+  bool _navigatedToLogin = false;
+  bool _deferLoginNavigation = false;
+  int? _deferredExitGeneration;
+  String? _deferredExitRoute;
 
   @override
   void initState() {
@@ -61,6 +168,7 @@ class _AuthenticatedSessionHostState
 
   @override
   void dispose() {
+    _clearDeferredExitState();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_statusSubscription?.cancel());
     unawaited(_forceLogoutSubscription?.cancel());
@@ -96,10 +204,24 @@ class _AuthenticatedSessionHostState
     final connectivity = ref.watch(networkConnectivityProvider);
     final router = ref.read(appRouterProvider);
     ref.listen(noBetAutoLogoutWatcherProvider, (previous, next) {
+      if (next.sessionActive) {
+        _navigatedToLogin = false;
+        _clearDeferredExitState();
+      }
       if (previous?.sessionActive != next.sessionActive ||
           previous?.activeDeskId != next.activeDeskId) {
         unawaited(_syncSocket());
       }
+    });
+    ref.listen(lobbyWatchSetProvider, (previous, next) {
+      if (previous?.syncRequestId != next.syncRequestId) {
+        unawaited(_syncSocket());
+        return;
+      }
+      _applyWatchSet();
+    });
+    ref.listen(lobbyPreloadProvider, (previous, next) {
+      _applyWatchSet();
     });
     ref.listen(networkConnectivityProvider, (previous, next) {
       if (next.isOffline) {
@@ -127,6 +249,11 @@ class _AuthenticatedSessionHostState
           final isDetailRoute = currentPath.startsWith(
             '${AppRoutes.baccaratDetail}/',
           );
+          if (_deferLoginNavigation) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              _maybeRecoverAbandonedDeferredExit();
+            });
+          }
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -166,6 +293,45 @@ class _AuthenticatedSessionHostState
         _logoutProcessing;
   }
 
+  Future<void> requestExit({
+    required SessionExitReason reason,
+    int? sessionGeneration,
+    bool? waitForRemote,
+    bool navigateToLogin = true,
+  }) {
+    final auth = _container.read(authServiceProvider);
+    final generation = sessionGeneration ?? auth.sessionGeneration;
+    if (_canFinishDeferredExitWithoutLogout(navigateToLogin: navigateToLogin)) {
+      completeDeferredExit(
+        sessionGeneration: _deferredExitGeneration ?? generation,
+      );
+      return Future<void>.value();
+    }
+    if (!auth.isCurrentSession(generation) &&
+        !(auth.isSessionExiting && _logoutInFlight != null)) {
+      return Future<void>.value();
+    }
+    return _endSession(
+      waitForRemote:
+          waitForRemote ??
+          AuthenticatedSessionHost._defaultWaitForRemote(reason),
+      sessionGeneration: generation,
+      navigateToLogin: navigateToLogin,
+    );
+  }
+
+  void completeDeferredExit({required int sessionGeneration}) {
+    final deferredGeneration = _deferredExitGeneration;
+    if (deferredGeneration != null && sessionGeneration != deferredGeneration) {
+      return;
+    }
+    final auth = _container.read(authServiceProvider);
+    if (_container.read(noBetAutoLogoutWatcherProvider).sessionActive) return;
+    if (auth.isCurrentSession(sessionGeneration)) return;
+    _clearDeferredExitState();
+    _navigateToLoginOnce();
+  }
+
   Future<void> _confirmNoBetLogout() async {
     if (_logoutProcessing ||
         !ref.read(noBetAutoLogoutWatcherProvider.notifier).beginLogout()) {
@@ -174,7 +340,7 @@ class _AuthenticatedSessionHostState
 
     setState(() => _logoutProcessing = true);
     try {
-      await _endSession();
+      await requestExit(reason: SessionExitReason.noBet);
     } finally {
       if (mounted) setState(() => _logoutProcessing = false);
     }
@@ -192,31 +358,104 @@ class _AuthenticatedSessionHostState
     await _confirmNoBetLogout();
   }
 
-  Future<void> _endSession() {
+  Future<void> _endSession({
+    required bool waitForRemote,
+    required int sessionGeneration,
+    required bool navigateToLogin,
+  }) {
     final current = _logoutInFlight;
-    if (current != null) return current;
+    if (current != null) {
+      if (navigateToLogin) _clearDeferredExitState();
+      return current;
+    }
 
-    final operation = _performSessionLogout();
+    _deferLoginNavigation = !navigateToLogin;
+    if (_deferLoginNavigation) {
+      _deferredExitGeneration = sessionGeneration;
+      _deferredExitRoute = _currentRoutePath();
+    } else {
+      _deferredExitGeneration = null;
+      _deferredExitRoute = null;
+    }
+    final operation = _performSessionLogout(
+      waitForRemote: waitForRemote,
+      sessionGeneration: sessionGeneration,
+    );
     _logoutInFlight = operation;
     return operation.whenComplete(() {
       if (identical(_logoutInFlight, operation)) _logoutInFlight = null;
     });
   }
 
-  Future<void> _performSessionLogout() async {
+  Future<void> _performSessionLogout({
+    required bool waitForRemote,
+    required int sessionGeneration,
+  }) async {
     try {
-      await ref.read(authServiceProvider).logout(waitForRemote: false);
+      await ref
+          .read(authServiceProvider)
+          .logout(
+            waitForRemote: waitForRemote,
+            sessionGeneration: sessionGeneration,
+          );
     } catch (error) {
       debugPrint('Authenticated session logout failed: ${error.runtimeType}');
     } finally {
-      if (mounted) ref.read(appRouterProvider).go(AppRoutes.login);
+      if (!_deferLoginNavigation) {
+        _navigateToLoginOnce();
+      } else {
+        _maybeRecoverAbandonedDeferredExit();
+      }
     }
+  }
+
+  void _navigateToLoginOnce() {
+    if (!mounted || _navigatedToLogin) return;
+    _clearDeferredExitState();
+    _navigatedToLogin = true;
+    ref.read(appRouterProvider).go(AppRoutes.login);
+  }
+
+  bool _canFinishDeferredExitWithoutLogout({required bool navigateToLogin}) {
+    if (!navigateToLogin || !_deferLoginNavigation || _logoutInFlight != null) {
+      return false;
+    }
+    if (_container.read(noBetAutoLogoutWatcherProvider).sessionActive) {
+      return false;
+    }
+    final deferredGeneration = _deferredExitGeneration;
+    if (deferredGeneration == null) return false;
+    return !_container
+        .read(authServiceProvider)
+        .isCurrentSession(deferredGeneration);
+  }
+
+  void _maybeRecoverAbandonedDeferredExit() {
+    if (!mounted || !_deferLoginNavigation || _logoutInFlight != null) return;
+    final route = _deferredExitRoute;
+    final generation = _deferredExitGeneration;
+    if (route == null || generation == null) return;
+    final currentPath = _currentRoutePath();
+    if (currentPath == route) return;
+    if (currentPath == AppRoutes.login) {
+      _clearDeferredExitState();
+      return;
+    }
+    completeDeferredExit(sessionGeneration: generation);
+  }
+
+  void _clearDeferredExitState() {
+    _deferLoginNavigation = false;
+    _deferredExitGeneration = null;
+    _deferredExitRoute = null;
   }
 
   Future<void> _syncSocket() async {
     final generation = ++_socketSyncGeneration;
+    final auth = _container.read(authServiceProvider);
+    final sessionGeneration = auth.sessionGeneration;
     final state = _container.read(noBetAutoLogoutWatcherProvider);
-    if (!state.sessionActive) {
+    if (!state.sessionActive || auth.isSessionExiting) {
       _socket.disconnect(
         diagnosticReason: 'authenticated_session_inactive',
         diagnosticSessionActive: false,
@@ -243,32 +482,57 @@ class _AuthenticatedSessionHostState
 
     if (!mounted ||
         generation != _socketSyncGeneration ||
+        !auth.isCurrentSession(sessionGeneration) ||
         !_container.read(noBetAutoLogoutWatcherProvider).sessionActive) {
       return;
     }
     if (token == null || token.isEmpty) {
-      await _endSession();
+      await requestExit(
+        reason: SessionExitReason.authenticationExpired,
+        sessionGeneration: sessionGeneration,
+        waitForRemote: false,
+      );
       return;
     }
 
-    final activeDeskId = _container
-        .read(noBetAutoLogoutWatcherProvider)
-        .activeDeskId;
-    final deskIds = supportedLobbyDeskIds(
-      _container.read(lobbyPreloadProvider),
-      activeDeskId: activeDeskId,
-    );
+    final deskIds = _effectiveDeskIds();
     if (_networkRecoveryPending) {
-      final restored = await _restoreRoomMembership(token, activeDeskId);
-      if (!mounted || generation != _socketSyncGeneration) return;
+      final restored = await _restoreRoomMembership(
+        token,
+        sessionGeneration: sessionGeneration,
+      );
+      if (!mounted ||
+          generation != _socketSyncGeneration ||
+          !auth.isCurrentSession(sessionGeneration) ||
+          !_container.read(noBetAutoLogoutWatcherProvider).sessionActive) {
+        return;
+      }
       _networkRecoveryPending = !restored;
     }
+    if (!auth.isCurrentSession(sessionGeneration)) return;
     _socket.resumeAfterNetwork(
       token: token,
       deskIds: deskIds,
       diagnosticCaller: 'authenticated_session_host',
       diagnosticSessionActive: state.sessionActive,
     );
+  }
+
+  Set<int> _effectiveDeskIds() {
+    return effectiveLobbyWatchDeskIds(
+      snapshot: _container.read(lobbyPreloadProvider),
+      watches: _container.read(lobbyWatchSetProvider),
+      activeDeskId: _container.read(noBetAutoLogoutWatcherProvider).activeDeskId,
+    );
+  }
+
+  void _applyWatchSet() {
+    final auth = _container.read(authServiceProvider);
+    if (!_container.read(noBetAutoLogoutWatcherProvider).sessionActive) return;
+    if (auth.isSessionExiting) return;
+    if (_backgrounded) return;
+    if (_container.read(networkConnectivityProvider).isOffline) return;
+    _socket.updateDeskIds(_effectiveDeskIds());
   }
 
   String _currentRoutePath([BuildContext? context]) {
@@ -282,23 +546,27 @@ class _AuthenticatedSessionHostState
     return router.routeInformationProvider.value.uri.path;
   }
 
-  Future<bool> _restoreRoomMembership(String token, int? activeDeskId) async {
-    final path = _currentRoutePath();
-    if (path != AppRoutes.lobby &&
-        !path.startsWith('${AppRoutes.baccaratDetail}/')) {
-      return true;
-    }
+  Future<bool> _restoreRoomMembership(
+    String token, {
+    required int sessionGeneration,
+  }) async {
+    final auth = _container.read(authServiceProvider);
+    if (!auth.isCurrentSession(sessionGeneration)) return false;
+    final room = roomForVisibleRoute(
+      path: _currentRoutePath(),
+      activeDeskId: _container
+          .read(noBetAutoLogoutWatcherProvider)
+          .activeDeskId,
+    );
+    if (room == null) return true;
 
     try {
       final csrf = await ref.read(secureStorageProvider).getCsrfToken();
+      if (!auth.isCurrentSession(sessionGeneration)) return false;
       await ref
           .read(lobbyRepositoryProvider)
-          .updateRoom(
-            token: token,
-            csrfToken: csrf,
-            room: activeDeskId?.toString() ?? 'home',
-          );
-      return true;
+          .updateRoom(token: token, csrfToken: csrf, room: room);
+      return auth.isCurrentSession(sessionGeneration);
     } catch (error) {
       debugPrint(
         'Could not restore member room after connectivity recovery: '
@@ -309,34 +577,41 @@ class _AuthenticatedSessionHostState
   }
 
   void _onSocketStatus(LobbySocketStatus status) {
-    if (!status.authenticationFailed || _hasPageAuthHandler()) return;
+    if (!status.authenticationFailed) return;
     unawaited(_verifySocketAuthentication());
   }
 
-  bool _hasPageAuthHandler() {
-    final path = _currentRoutePath();
-    return path == AppRoutes.lobby ||
-        path.startsWith('${AppRoutes.baccaratDetail}/');
-  }
-
   Future<void> _verifySocketAuthentication() async {
+    final auth = ref.read(authServiceProvider);
+    final sessionGeneration = auth.sessionGeneration;
     if (_checkingSocketAuthentication ||
-        !ref.read(noBetAutoLogoutWatcherProvider).sessionActive) {
+        !ref.read(noBetAutoLogoutWatcherProvider).sessionActive ||
+        !auth.isCurrentSession(sessionGeneration)) {
       return;
     }
     _checkingSocketAuthentication = true;
     try {
       final token = await ref.read(secureStorageProvider).getAuthToken();
+      if (!auth.isCurrentSession(sessionGeneration)) return;
       if (token == null || token.isEmpty) {
-        await _endSession();
+        await requestExit(
+          reason: SessionExitReason.authenticationExpired,
+          sessionGeneration: sessionGeneration,
+        );
         return;
       }
       await ref.read(lobbyRepositoryProvider).verify(token);
     } on ApiException catch (error) {
+      if (!auth.isCurrentSession(sessionGeneration)) return;
       if (error.code == 'SESSION_SUPERSEDED' ||
           error.statusCode == 401 ||
           error.statusCode == 403) {
-        await _endSession();
+        await requestExit(
+          reason: error.code == 'SESSION_SUPERSEDED'
+              ? SessionExitReason.superseded
+              : SessionExitReason.authenticationExpired,
+          sessionGeneration: sessionGeneration,
+        );
       } else {
         debugPrint(
           'Authenticated socket verification failed: '
@@ -353,7 +628,10 @@ class _AuthenticatedSessionHostState
   }
 
   Future<void> _onForceLogout(MemberForceLogout logout) async {
+    final auth = ref.read(authServiceProvider);
+    final sessionGeneration = auth.sessionGeneration;
     if (!ref.read(noBetAutoLogoutWatcherProvider).sessionActive) return;
+    if (!auth.isCurrentSession(sessionGeneration)) return;
 
     int? userId;
     try {
@@ -368,10 +646,28 @@ class _AuthenticatedSessionHostState
     }
 
     if (!mounted ||
+        !auth.isCurrentSession(sessionGeneration) ||
         userId != logout.userId ||
         !_socket.claimForceLogout(logout)) {
       return;
     }
-    await _endSession();
+    await requestExit(
+      reason: SessionExitReason.forced,
+      sessionGeneration: sessionGeneration,
+    );
   }
+}
+
+/// Room membership follows the visible route. Table switches keep the original
+/// `/lobby/desk/:id` path, so Detail recovery uses the successfully loaded desk.
+String? roomForVisibleRoute({
+  required String path,
+  required int? activeDeskId,
+}) {
+  if (path == AppRoutes.lobby) return 'home';
+  if (path.startsWith('${AppRoutes.baccaratDetail}/')) {
+    if (activeDeskId != null && activeDeskId > 0) return '$activeDeskId';
+    return 'home';
+  }
+  return null;
 }

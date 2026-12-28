@@ -19,7 +19,7 @@ final authServiceProvider = Provider<AuthService>((ref) {
   return AuthService(
     apiClient: ref.watch(apiClientProvider),
     secureStorage: ref.watch(secureStorageProvider),
-    localStorage: ref.watch(localStorageProvider),
+    localStorageReader: () => ref.read(localStorageProvider),
     lobbySocketService: ref.watch(lobbySocketServiceProvider),
     noBetAutoLogoutWatcher: ref.read(noBetAutoLogoutWatcherProvider.notifier),
   );
@@ -66,22 +66,49 @@ class AuthService {
   AuthService({
     required ApiClient apiClient,
     required SecureStorage secureStorage,
-    required LocalStorage localStorage,
+    LocalStorage? localStorage,
+    LocalStorage Function()? localStorageReader,
     required LobbySocketService lobbySocketService,
     required this.noBetAutoLogoutWatcher,
   }) : _api = apiClient,
        _secure = secureStorage,
        _local = localStorage,
+       // Session identity must be readable without remember-me storage.
+       // ignore: prefer_initializing_formals
+       _localStorageReader = localStorageReader,
        _lobbySocket = lobbySocketService;
 
   final ApiClient _api;
   final SecureStorage _secure;
-  final LocalStorage _local;
+  final LocalStorage? _local;
+  final LocalStorage Function()? _localStorageReader;
   final LobbySocketService _lobbySocket;
   final NoBetAutoLogoutWatcher noBetAutoLogoutWatcher;
   Future<void>? _logoutInFlight;
   String? _remoteLogoutKey;
   Future<void>? _remoteLogoutFuture;
+  int _sessionGeneration = 0;
+  int? _exitingGeneration;
+
+  /// Identity of the authenticated session. Asynchronous work captures this
+  /// value and must ignore completion after it changes.
+  int get sessionGeneration => _sessionGeneration;
+
+  bool get isSessionExiting => _exitingGeneration != null;
+
+  bool isCurrentSession(int generation) => generation == _sessionGeneration;
+
+  /// Starts a new authenticated-session identity after login or restore.
+  /// Socket, table-load, and room-request generations stay independent.
+  void beginAuthenticatedSession() {
+    _sessionGeneration++;
+    _exitingGeneration = null;
+  }
+
+  void _invalidateSessionIdentity() {
+    _exitingGeneration = _sessionGeneration;
+    _sessionGeneration++;
+  }
 
   Future<AuthResult> login({
     required String account,
@@ -97,6 +124,7 @@ class AuthService {
       throw AuthException('账号或密码不可为空');
     }
 
+    _invalidateSessionIdentity();
     noBetAutoLogoutWatcher.stopSession();
     _lobbySocket.disconnect(
       diagnosticReason: 'auth_service_login',
@@ -231,9 +259,13 @@ class AuthService {
         elapsed: storageStopwatch.elapsed,
       );
       if (!trial) {
-        await _local.setRememberMe(rememberAccount);
-        await _local.setRememberedAccount(rememberAccount ? trimmed : null);
+        final local = _local ?? _localStorageReader?.call();
+        if (local != null) {
+          await local.setRememberMe(rememberAccount);
+          await local.setRememberedAccount(rememberAccount ? trimmed : null);
+        }
       }
+      beginAuthenticatedSession();
       noBetAutoLogoutWatcher.startSession(
         token: token,
         memberUserId: int.tryParse(userId),
@@ -363,8 +395,6 @@ class AuthService {
     } on TimeoutException {
       throw AuthException('请求超时，请稍后重试', networkFailure: true);
     }
-
-    await logout();
   }
 
   Future<void> changeMemberPassword({
@@ -427,8 +457,11 @@ class AuthService {
   }
 
   Future<void> fetchCurrentUser() async {
+    final sessionGeneration = _sessionGeneration;
     final token = await _readSecureValue('getAuthToken', _secure.getAuthToken);
+    if (!isCurrentSession(sessionGeneration)) return;
     final userId = await _readSecureValue('getUserId', _secure.getUserId);
+    if (!isCurrentSession(sessionGeneration)) return;
     if (token == null || token.isEmpty || userId == null || userId.isEmpty) {
       throw AuthException('服务器未返回访问令牌');
     }
@@ -439,6 +472,7 @@ class AuthService {
         token: token,
         diagnosticLabel: 'fetchCurrentUser',
       );
+      if (!isCurrentSession(sessionGeneration)) return;
       final data = json['data'];
       final user = data is Map ? data['user'] : null;
       if (user is! Map) return;
@@ -448,20 +482,25 @@ class AuthService {
       if (account != null && account.isNotEmpty) {
         await _secure.setAccount(account);
       }
+      if (!isCurrentSession(sessionGeneration)) return;
       if (name != null && name.isNotEmpty) {
         await _secure.setDisplayName(name);
       }
+      if (!isCurrentSession(sessionGeneration)) return;
       await _secure.setBalance(
         balance == null || balance.isEmpty ? '0' : balance,
       );
     } on ApiException catch (error) {
+      if (!isCurrentSession(sessionGeneration)) return;
       throw AuthException(error.message.isEmpty ? '读取账号失败' : error.message);
     } on http.ClientException {
+      if (!isCurrentSession(sessionGeneration)) return;
       throw AuthException(
         '无法连接服务器，请确认 API 服务已启动',
         networkFailure: true,
       );
     } on TimeoutException {
+      if (!isCurrentSession(sessionGeneration)) return;
       throw AuthException('请求超时，请稍后重试', networkFailure: true);
     }
   }
@@ -481,24 +520,37 @@ class AuthService {
         hasSession &&
         (token != AppConstants.cookieSessionMarker ||
             await _api.hasMemberAuthCookie());
-    if (hasCredentials) return true;
+    if (hasCredentials) {
+      beginAuthenticatedSession();
+      return true;
+    }
 
     await _api.clearCookies();
     await _secure.clearSession();
     return false;
   }
 
-  Future<void> logout({bool waitForRemote = true}) {
+  Future<void> logout({bool waitForRemote = true, int? sessionGeneration}) {
+    if (sessionGeneration != null &&
+        sessionGeneration != _sessionGeneration &&
+        sessionGeneration != _exitingGeneration) {
+      return Future<void>.value();
+    }
     final inFlight = _logoutInFlight;
     if (inFlight != null) return inFlight;
-    final operation = _performLogout(waitForRemote: waitForRemote);
-    _logoutInFlight = operation;
-    return operation.whenComplete(() {
-      if (identical(_logoutInFlight, operation)) _logoutInFlight = null;
+    late final Future<void> operation;
+    operation = _performLogout(waitForRemote: waitForRemote).whenComplete(() {
+      if (identical(_logoutInFlight, operation)) {
+        _logoutInFlight = null;
+        _exitingGeneration = null;
+      }
     });
+    _logoutInFlight = operation;
+    return operation;
   }
 
   Future<void> _performLogout({required bool waitForRemote}) async {
+    _invalidateSessionIdentity();
     noBetAutoLogoutWatcher.stopSession();
     _lobbySocket.disconnect(
       diagnosticReason: 'auth_service_logout',

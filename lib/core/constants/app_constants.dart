@@ -2,8 +2,6 @@
 abstract final class AppConstants {
   static const String brandName = 'NEWWOLD';
   static const String appLogoAsset = 'assets/images/logo.png';
-  static const String loginBackgroundAsset = 'assets/images/login_bg.jpg';
-  static const String loginBackgroundFallback = 'assets/images/login_bg.png';
 
   /// Same trial account the member website uses.
   static const String trialAccount = 'shiwan093';

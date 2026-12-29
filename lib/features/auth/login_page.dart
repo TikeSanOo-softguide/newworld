@@ -6,12 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../../core/constants/app_constants.dart';
 import '../../core/config/app_config.dart';
 import '../../core/diagnostics/login_diagnostics.dart';
 import '../../core/network/network_connectivity.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/local_storage.dart';
+import '../../core/storage/secure_storage.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_dialog.dart';
 import '../../core/widgets/twinkling_logo.dart';
@@ -44,10 +46,54 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     super.initState();
     final local = ref.read(localStorageProvider);
     _rememberAccount = local.getRememberMe();
-    final saved = local.getRememberedAccount();
-    if (_rememberAccount && saved != null) {
-      _accountController.text = saved;
+    unawaited(_restoreRememberedCredentials());
+  }
+
+  Future<void> _restoreRememberedCredentials() async {
+    if (!_rememberAccount) return;
+
+    final accountSnapshot = _accountController.text;
+    final passwordSnapshot = _passwordController.text;
+    final savedAccount = ref.read(localStorageProvider).getRememberedAccount();
+    if (savedAccount == null || savedAccount.isEmpty) return;
+
+    String? savedPassword;
+    try {
+      savedPassword = await ref
+          .read(secureStorageProvider)
+          .readRememberedPassword(forAccount: savedAccount);
+    } catch (_) {
+      savedPassword = null;
     }
+
+    if (!mounted || !_rememberAccount) return;
+
+    if (_accountController.text == accountSnapshot) {
+      _accountController.text = savedAccount;
+    }
+    final accountMatchesRemembered =
+        _accountController.text.trim() == savedAccount.trim();
+    if (savedPassword != null &&
+        savedPassword.isNotEmpty &&
+        accountMatchesRemembered &&
+        _passwordController.text == passwordSnapshot) {
+      _passwordController.text = savedPassword;
+    }
+  }
+
+  Future<void> _onRememberChanged() async {
+    final enabled = !_rememberAccount;
+    setState(() => _rememberAccount = enabled);
+    if (enabled) return;
+
+    try {
+      final local = ref.read(localStorageProvider);
+      await local.setRememberMe(false);
+      await local.setRememberedAccount(null);
+    } catch (_) {}
+    try {
+      await ref.read(secureStorageProvider).clearRememberedPassword();
+    } catch (_) {}
   }
 
   @override
@@ -416,9 +462,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                           Align(
                             alignment: Alignment.centerLeft,
                             child: TextButton.icon(
-                              onPressed: () => setState(
-                                () => _rememberAccount = !_rememberAccount,
-                              ),
+                              onPressed: _onRememberChanged,
                               style: TextButton.styleFrom(
                                 visualDensity: VisualDensity.standard,
                                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -438,7 +482,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                 size: 22,
                               ),
                               label: const Text(
-                                '记住账号',
+                                '记住密码',
                                 style: TextStyle(
                                   color: CasinoColors.muted,
                                   fontSize: 16,

@@ -569,13 +569,13 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     }
   }
 
-  Future<void> _openBaccaratDesk(int deskId) async {
+  Future<void> _openGameTableDesk(int deskId) async {
     if (_openingDesk) return;
     _openingDesk = true;
     _pauseCountdowns();
     try {
       await context.pushNamed<void>(
-        'baccaratDetail',
+        'gameTableDetail',
         pathParameters: {'deskId': '$deskId'},
       );
     } catch (error) {
@@ -778,7 +778,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
                                 isTrial: _trial,
                                 onEnter: () {
                                   if (desk.opensTableDetail) {
-                                    unawaited(_openBaccaratDesk(desk.id));
+                                    unawaited(_openGameTableDesk(desk.id));
                                   } else {
                                     showGoldDialog(
                                       context: context,

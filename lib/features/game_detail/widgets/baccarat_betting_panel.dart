@@ -2158,36 +2158,16 @@ class _BetZone extends StatelessWidget {
                           staged ? (compact ? 48 : 52) : (compact ? 2 : 4),
                         ),
                   child: longhuMain
-                      ? Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: labelScaleX == 1.0
-                                  ? _plainZoneText(
-                                      label,
-                                      ink,
-                                      labelSize,
-                                      flash: flashWin,
-                                    )
-                                  : Transform.scale(
-                                      scaleX: labelScaleX,
-                                      scaleY: 1.0,
-                                      child: _plainZoneText(
-                                        label,
-                                        ink,
-                                        labelSize,
-                                        flash: flashWin,
-                                        outlineWidthFactor: outlineWidthFactor,
-                                      ),
-                                    ),
-                            ),
-                            if (odds != null)
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: _plainZoneText(odds, ink, oddsSize),
-                              ),
-                          ],
+                      ? _longhuMainContent(
+                          staged: staged,
+                          label: label,
+                          ink: ink,
+                          labelSize: labelSize,
+                          odds: odds,
+                          oddsSize: oddsSize,
+                          flashWin: flashWin,
+                          labelScaleX: labelScaleX,
+                          outlineWidthFactor: outlineWidthFactor,
                         )
                       : Center(
                           child: FittedBox(
@@ -2330,6 +2310,54 @@ class _BetZone extends StatelessWidget {
         );
       },
     );
+  }
+
+  Widget _longhuMainContent({
+    required bool staged,
+    required String label,
+    required Color ink,
+    required double labelSize,
+    required String? odds,
+    required double oddsSize,
+    required bool flashWin,
+    required double labelScaleX,
+    required double outlineWidthFactor,
+  }) {
+    Widget labelText() {
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        child: labelScaleX == 1.0
+            ? _plainZoneText(label, ink, labelSize, flash: flashWin)
+            : Transform.scale(
+                scaleX: labelScaleX,
+                scaleY: 1.0,
+                child: _plainZoneText(
+                  label,
+                  ink,
+                  labelSize,
+                  flash: flashWin,
+                  outlineWidthFactor: outlineWidthFactor,
+                ),
+              ),
+      );
+    }
+
+    final oddsText = odds == null
+        ? null
+        : FittedBox(
+            fit: BoxFit.scaleDown,
+            child: _plainZoneText(odds, ink, oddsSize),
+          );
+
+    final column = Column(
+      mainAxisAlignment: staged
+          ? MainAxisAlignment.center
+          : MainAxisAlignment.spaceBetween,
+      mainAxisSize: staged ? MainAxisSize.min : MainAxisSize.max,
+      children: [labelText(), ?oddsText],
+    );
+    if (!staged) return column;
+    return FittedBox(fit: BoxFit.scaleDown, child: column);
   }
 
   Widget _plainZoneText(

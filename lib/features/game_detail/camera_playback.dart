@@ -75,12 +75,21 @@ String? vigilCameraSlug(String url) {
   return '${stream.group(1)}/${stream.group(2)}';
 }
 
+/// HTTPS origins allowed to load as an HTML camera page.
+///
+/// Confirmed from the member-site iframe allowlist
+/// (`new-world-member/client/src/lib/iframe.ts`).
+const htmlCameraAllowedOrigins = <String>{'https://cctv.yarchang.net'};
+
 /// Allowlisted https HTML camera page, without added playback query flags.
 Uri? htmlCameraPageUri(String url) {
   final parsed = Uri.tryParse(url.trim());
   if (parsed == null ||
       parsed.scheme != 'https' ||
       parsed.userInfo.isNotEmpty) {
+    return null;
+  }
+  if (!htmlCameraAllowedOrigins.contains(parsed.origin)) {
     return null;
   }
   final path = parsed.path.toLowerCase();

@@ -11,7 +11,8 @@ final localStorageProvider = Provider<LocalStorage>((ref) {
   return LocalStorage(ref.watch(sharedPreferencesProvider));
 });
 
-/// SharedPreferences wrapper for the login remember-account flag.
+/// SharedPreferences wrapper for the login remember-me flag and account.
+/// The remembered password is stored only in secure storage.
 class LocalStorage {
   LocalStorage(this._prefs);
 

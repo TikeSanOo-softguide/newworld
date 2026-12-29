@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:cookie_jar/cookie_jar.dart';
@@ -81,6 +83,43 @@ class SecureStorage {
   Future<void> setBalance(String? balance) =>
       _write(AppConstants.keyBalance, balance);
 
+  /// Remembered login password, bound to the account that saved it.
+  /// Session cleanup must not call this.
+  Future<String?> readRememberedPassword({String? forAccount}) async {
+    final raw = await _storage.read(key: AppConstants.keyRememberedPassword);
+    if (raw == null || raw.isEmpty) return null;
+
+    final decoded = _decodeRememberedPassword(raw);
+    if (decoded == null) return null;
+
+    if (forAccount != null) {
+      final expected = forAccount.trim();
+      if (expected.isEmpty || decoded.account != expected) {
+        return null;
+      }
+    }
+    return decoded.password;
+  }
+
+  Future<void> writeRememberedPassword(
+    String password, {
+    required String forAccount,
+  }) async {
+    final account = forAccount.trim();
+    if (password.isEmpty || account.isEmpty) {
+      await clearRememberedPassword();
+      return;
+    }
+    await _storage.write(
+      key: AppConstants.keyRememberedPassword,
+      value: jsonEncode({'account': account, 'password': password}),
+    );
+  }
+
+  Future<void> clearRememberedPassword() {
+    return _storage.delete(key: AppConstants.keyRememberedPassword);
+  }
+
   Future<void> clearSession() async {
     await Future.wait([
       _storage.delete(key: AppConstants.keyAuthToken),
@@ -93,6 +132,19 @@ class SecureStorage {
       _storage.delete(key: AppConstants.keyTrialUser),
       _storage.delete(key: AppConstants.keyBalance),
     ]);
+  }
+
+  ({String account, String password})? _decodeRememberedPassword(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final account = decoded['account']?.toString().trim() ?? '';
+      final password = decoded['password']?.toString() ?? '';
+      if (account.isEmpty || password.isEmpty) return null;
+      return (account: account, password: password);
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<void> _write(String key, String? value) async {

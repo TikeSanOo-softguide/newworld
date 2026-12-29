@@ -39,9 +39,8 @@ import 'selected_chip.dart';
 import 'baccarat_detail_repository.dart';
 import 'repeat_bet.dart';
 import 'baccarat_bet_validation.dart';
-import 'camera_playback.dart';
 import 'camera_views.dart';
-import 'detail_orientation.dart';
+import 'detail_camera_session.dart';
 import 'detail_layout_breakpoints.dart';
 import 'detail_portrait_layout.dart';
 import 'whep_playback.dart';
@@ -144,15 +143,12 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   int _askRoadClearSignal = 0;
   bool _repeating = false;
   final Map<int, _StakeMemory> _stakeMemory = {};
-  bool _cameraMenuOpen = false;
-  DeskCameraView _cameraView = DeskCameraView.fullTable;
+  final DetailCameraSession _camera = DetailCameraSession();
   bool _videoFullscreen = false;
-  bool _landscapeVideo = false;
   bool _tablePanelOpen = false;
   int? _switchingDeskId;
   String? _switchingLabel;
   final Map<int, DeskCountdown> _deskCountdowns = {};
-  final DetailOrientationLock _orientation = DetailOrientationLock();
   final GlobalKey _cameraSurfaceKey = GlobalKey();
   bool _soundEnabled = true;
 
@@ -261,7 +257,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   @override
   void dispose() {
-    if (_orientation.landscape) unawaited(_orientation.restorePortrait());
+    _camera.restorePortraitOnDispose();
     _statusPhraseTimer?.cancel();
     _countdownTicker.dispose();
     _settlementMotionTimer?.cancel();
@@ -403,7 +399,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         _settlementWait?.cancel();
         _clearSettlementMotion();
         unawaited(_voicePlayback.stop());
-        if (_orientation.landscape) unawaited(_orientation.restorePortrait());
+        _camera.restorePortraitForSuccessfulSwitch();
       }
       _clock = _clock.applyHttp(
         status: status.status,
@@ -449,10 +445,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           _submittingResultId = null;
           _betsLoaded = false;
           _roundPill = null;
-          _cameraMenuOpen = false;
-          _cameraView = DeskCameraView.fullTable;
+          _camera.resetAfterSuccessfulSwitch();
           _videoFullscreen = false;
-          _landscapeVideo = false;
           _switchingDeskId = null;
           _switchingLabel = null;
         }
@@ -1620,7 +1614,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     return _desk?.results ?? const [];
   }
 
-  List<Map<String, dynamic>> _availableBaccaratDesks(LobbySnapshot snapshot) {
+  List<Map<String, dynamic>> _availableGameTableDesks(LobbySnapshot snapshot) {
     final gamesById = {
       for (final game in snapshot.games)
         if (_asInt(game['id']) != null)
@@ -1714,7 +1708,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   Future<void> _refreshPanelClocks({bool refreshAll = false}) async {
     final token = _token;
     if (!mounted || !_tablePanelOpen || token == null) return;
-    final desks = _availableBaccaratDesks(ref.read(lobbyPreloadProvider));
+    final desks = _availableGameTableDesks(ref.read(lobbyPreloadProvider));
     var failed = false;
     await Future.wait(
       desks.map((desk) async {
@@ -2399,40 +2393,32 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }
 
   void _selectCameraOption(String label) {
-    final view = cameraViewForLabel(label);
-    if (view == null) return;
-    if (view == DeskCameraView.fullscreen) {
+    if (_camera.selectOption(label)) {
       unawaited(_enterLandscapeVideo());
       return;
     }
-    setState(() => _cameraView = view);
+    if (cameraViewForLabel(label) == null) return;
+    setState(() {});
   }
 
   Future<void> _enterLandscapeVideo() async {
-    if (_landscapeVideo) return;
+    if (!_camera.beginEnterLandscape()) return;
     setState(() {
-      _landscapeVideo = true;
       _videoFullscreen = false;
-      _cameraMenuOpen = false;
       _limitsOpen = false;
     });
-    await _orientation.enterLandscape();
+    await _camera.lockLandscapeOrientation();
   }
 
   Future<void> _exitLandscapeVideo() async {
-    final leaving = _landscapeVideo || _orientation.landscape;
-    if (mounted && leaving) {
-      setState(() {
-        _landscapeVideo = false;
-        _videoFullscreen = false;
-        _cameraMenuOpen = false;
-      });
+    if (_camera.beginExitLandscape(pageMounted: mounted)) {
+      setState(() => _videoFullscreen = false);
     }
-    if (_orientation.landscape) await _orientation.restorePortrait();
+    await _camera.restorePortraitIfLocked();
   }
 
   Future<void> _leaveDetail() async {
-    if (_landscapeVideo || _orientation.landscape) {
+    if (_camera.shouldExitLandscapeBeforeLeave) {
       await _exitLandscapeVideo();
     }
     if (!mounted) return;
@@ -2521,18 +2507,12 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     final safeAreaPadding = MediaQuery.paddingOf(context);
     final videoContentWidth =
         mediaSize.width - safeAreaPadding.left - safeAreaPadding.right;
-    final camera = cameraForDeskView(
+    final playback = _camera.resolvePlayback(
       cameras: snapshot.cameras,
       deskId: desk.id,
-      view: _cameraView,
+      apiBaseUrl: AppConfig.apiBaseUrl,
     );
-    final playback = camera == null
-        ? const CameraPlayback.none()
-        : resolveCameraPlayback(
-            apiBaseUrl: AppConfig.apiBaseUrl,
-            camera: camera,
-          );
-    final availableDesks = _availableBaccaratDesks(snapshot);
+    final availableDesks = _availableGameTableDesks(snapshot);
     final status = _roundStatus;
     final bettingOpen = _bettingOpen;
     final deskName = formatDeskDisplayName(
@@ -2559,14 +2539,14 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       whep: _whep,
       cameraLabel: '切换画面',
       cameraCount: 2,
-      cameraMenuOpen: _cameraMenuOpen,
+      cameraMenuOpen: _camera.menuOpen,
       cameraOptions: cameraOptionLabels(desk.deskType),
       onSelectCameraOption: _selectCameraOption,
       cameraSurfaceKey: _cameraSurfaceKey,
-      landscape: _landscapeVideo,
+      landscape: _camera.landscapeVideo,
       trialStamp: _roadStamp(),
       trialStampColor: _roadStampColor(),
-      statusText: _tablePanelOpen && _landscapeVideo
+      statusText: _tablePanelOpen && _camera.landscapeVideo
           ? null
           : networkStatusText ?? _statusPhrase,
       badgeText: _roundPill?.outcome,
@@ -2578,10 +2558,10 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         setState(() => _videoSourceSize = size);
       },
       onVideoTap: () => unawaited(
-        _landscapeVideo ? _exitLandscapeVideo() : _enterLandscapeVideo(),
+        _camera.landscapeVideo ? _exitLandscapeVideo() : _enterLandscapeVideo(),
       ),
       onBack: () {
-        if (_landscapeVideo) {
+        if (_camera.landscapeVideo) {
           unawaited(_exitLandscapeVideo());
           return;
         }
@@ -2592,7 +2572,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         unawaited(_leaveDetail());
       },
       onSwitchTable: _openTablePanel,
-      onSwitchCamera: () => setState(() => _cameraMenuOpen = !_cameraMenuOpen),
+      onSwitchCamera: () => setState(_camera.toggleMenu),
       soundEnabled: _soundEnabled,
       onSoundChanged: _setVoiceEnabled,
     );
@@ -2698,10 +2678,13 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       statusText: _tablePanelOpen ? null : roadmapStatusText,
     );
     return PopScope(
-      canPop: !_landscapeVideo && !_tablePanelOpen && _switchingDeskId == null,
+      canPop:
+          !_camera.landscapeVideo &&
+          !_tablePanelOpen &&
+          _switchingDeskId == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_landscapeVideo) {
+        if (_camera.landscapeVideo) {
           unawaited(_exitLandscapeVideo());
           return;
         }
@@ -2715,7 +2698,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
             AbsorbPointer(
               key: const ValueKey('detail-page-interaction-barrier'),
               absorbing: _tablePanelOpen,
-              child: _landscapeVideo
+              child: _camera.landscapeVideo
                   ? videoPanel
                   : SafeArea(
                       child: LayoutBuilder(
@@ -2834,14 +2817,14 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
             ),
             if (networkStatusText != null &&
                 _videoFullscreen &&
-                !_landscapeVideo)
+                !_camera.landscapeVideo)
               const NetworkOfflineOverlay(),
             if (_tablePanelOpen)
               Positioned(
                 // The video title strip stays visible above the list.
                 // SafeArea(maintainBottomViewPadding) keeps the 5th desk
                 // header above the system gesture bar on edge-to-edge phones.
-                top: _landscapeVideo
+                top: _camera.landscapeVideo
                     ? 0
                     : safeAreaPadding.top +
                           detailVideoAnnouncementHeaderHeight(
@@ -2865,7 +2848,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                     top: false,
                     left: false,
                     right: false,
-                    bottom: !_landscapeVideo,
+                    bottom: !_camera.landscapeVideo,
                     maintainBottomViewPadding: true,
                     child: TableSwitchPanel(
                       desks: availableDesks,
@@ -2884,7 +2867,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                   ),
                 ),
               ),
-            if (_tablePanelOpen && !_landscapeVideo)
+            if (_tablePanelOpen && !_camera.landscapeVideo)
               Builder(
                 builder: (context) {
                   final panelTop =
@@ -2921,17 +2904,17 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
               Positioned(
                 left: 0,
                 right: 0,
-                bottom: _landscapeVideo
+                bottom: _camera.landscapeVideo
                     ? 0
                     : safeAreaPadding.bottom +
                           detailRoadFooterHeight(videoContentWidth),
-                top: _landscapeVideo ? 0 : null,
-                height: _landscapeVideo
+                top: _camera.landscapeVideo ? 0 : null,
+                height: _camera.landscapeVideo
                     ? null
                     : detailRoadBoardHeight(videoContentWidth),
                 child: IgnorePointer(
                   key: const ValueKey('table-switch-status-overlay'),
-                  child: _landscapeVideo
+                  child: _camera.landscapeVideo
                       ? Align(
                           alignment: const Alignment(0, 0.72),
                           child: Builder(

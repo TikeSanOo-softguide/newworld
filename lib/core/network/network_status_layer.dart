@@ -150,8 +150,8 @@ class NoBetOfflinePendingOverlay extends StatelessWidget {
               ),
             ),
           ),
-          // if (showNetworkMessage)
-          //   _networkErrorBanner(context, text: detailNetworkOfflineNoticeText),
+          if (showNetworkMessage)
+            _networkErrorBanner(context, text: detailNetworkOfflineNoticeText),
         ],
       ),
     );

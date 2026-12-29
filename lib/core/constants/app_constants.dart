@@ -10,6 +10,7 @@ abstract final class AppConstants {
   static const String keyRememberMe = 'remember_me';
   static const String keyGameVoiceEnabled = 'gameVoiceEnabled';
   static const String keyRememberedAccount = 'remembered_account';
+  static const String keyRememberedPassword = 'remembered_password';
   static const String keyAuthToken = 'auth_token';
   static const String keyAuthOrigin = 'auth_origin';
   static const String cookieSessionMarker = 'cookie-session';

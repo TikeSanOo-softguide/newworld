@@ -259,11 +259,11 @@ class AuthService {
         elapsed: storageStopwatch.elapsed,
       );
       if (!trial) {
-        final local = _local ?? _localStorageReader?.call();
-        if (local != null) {
-          await local.setRememberMe(rememberAccount);
-          await local.setRememberedAccount(rememberAccount ? trimmed : null);
-        }
+        await _persistRememberedCredentials(
+          rememberAccount: rememberAccount,
+          account: trimmed,
+          password: password,
+        );
       }
       beginAuthenticatedSession();
       noBetAutoLogoutWatcher.startSession(
@@ -299,14 +299,48 @@ class AuthService {
       }
       throw AuthException(error.message.isEmpty ? '登录失败，请稍后重试' : error.message);
     } on http.ClientException {
-      throw AuthException(
-        '无法连接服务器，请确认 API 服务已启动',
-        networkFailure: true,
-      );
+      throw AuthException('无法连接服务器，请确认 API 服务已启动', networkFailure: true);
     } on TimeoutException {
       throw AuthException('请求超时，请稍后重试', networkFailure: true);
     } on FormatException {
       throw AuthException('服务器响应格式错误');
+    }
+  }
+
+  /// Saves or clears Remember Me credentials after a successful non-trial login.
+  /// Persistence failures must not undo an otherwise successful login.
+  Future<void> _persistRememberedCredentials({
+    required bool rememberAccount,
+    required String account,
+    required String password,
+  }) async {
+    if (rememberAccount) {
+      try {
+        await _secure.writeRememberedPassword(password, forAccount: account);
+      } catch (error) {
+        debugPrint(
+          'Remembered password persistence failed: ${error.runtimeType}',
+        );
+        // Keep the previous account/password pair instead of saving a new
+        // account that would no longer match the stored password.
+        return;
+      }
+    } else {
+      try {
+        await _secure.clearRememberedPassword();
+      } catch (error) {
+        debugPrint('Remembered password cleanup failed: ${error.runtimeType}');
+      }
+    }
+
+    try {
+      final local = _local ?? _localStorageReader?.call();
+      if (local != null) {
+        await local.setRememberMe(rememberAccount);
+        await local.setRememberedAccount(rememberAccount ? account : null);
+      }
+    } catch (error) {
+      debugPrint('Remembered account persistence failed: ${error.runtimeType}');
     }
   }
 
@@ -388,10 +422,7 @@ class AuthService {
     } on ApiException catch (error) {
       throw AuthException(error.message.isEmpty ? '修改失败，请稍后重试' : error.message);
     } on http.ClientException {
-      throw AuthException(
-        '无法连接服务器，请确认 API 服务已启动',
-        networkFailure: true,
-      );
+      throw AuthException('无法连接服务器，请确认 API 服务已启动', networkFailure: true);
     } on TimeoutException {
       throw AuthException('请求超时，请稍后重试', networkFailure: true);
     }
@@ -445,10 +476,7 @@ class AuthService {
         sessionExpired: sessionExpired,
       );
     } on http.ClientException {
-      throw AuthException(
-        '无法连接服务器，请确认 API 服务已启动',
-        networkFailure: true,
-      );
+      throw AuthException('无法连接服务器，请确认 API 服务已启动', networkFailure: true);
     } on TimeoutException {
       throw AuthException('请求超时，请稍后重试', networkFailure: true);
     } on FormatException {
@@ -495,10 +523,7 @@ class AuthService {
       throw AuthException(error.message.isEmpty ? '读取账号失败' : error.message);
     } on http.ClientException {
       if (!isCurrentSession(sessionGeneration)) return;
-      throw AuthException(
-        '无法连接服务器，请确认 API 服务已启动',
-        networkFailure: true,
-      );
+      throw AuthException('无法连接服务器，请确认 API 服务已启动', networkFailure: true);
     } on TimeoutException {
       if (!isCurrentSession(sessionGeneration)) return;
       throw AuthException('请求超时，请稍后重试', networkFailure: true);

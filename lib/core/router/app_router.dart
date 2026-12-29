@@ -63,7 +63,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(
             path: '${AppRoutes.baccaratDetail}/:deskId',
-            name: 'baccaratDetail',
+            name: 'gameTableDetail',
             builder: (context, state) => GameTableDetailPage(
               deskId: int.tryParse(state.pathParameters['deskId'] ?? '') ?? 0,
             ),

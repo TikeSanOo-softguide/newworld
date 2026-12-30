@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'detail_amount_format.dart';
+
 /// Two-line result pill for the open desk.
 ///
 /// The first line is the round outcome. The second line is this member's
@@ -80,7 +82,7 @@ RoundResultPill? memberRoundBadge({
   }
   return RoundResultPill(
     outcome: outcome,
-    detail: _amount(netAmounts[memberId]!),
+    detail: formatDetailAmount(netAmounts[memberId]!),
     detailIsNote: false,
     outcomeInk: outcomeInk,
   );
@@ -98,9 +100,4 @@ _MainOutcome? _mainOutcome(String resultKey, {required bool longhu}) {
     if (noun != null) return (token: key, noun: noun);
   }
   return null;
-}
-
-String _amount(num value) {
-  if (value == value.roundToDouble()) return value.toInt().toString();
-  return '$value';
 }

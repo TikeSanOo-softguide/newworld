@@ -1,3 +1,4 @@
+import '../../core/network/json_numbers.dart';
 import '../lobby/models/lobby_round_result.dart';
 
 class BaccaratDeskDetail {
@@ -44,8 +45,8 @@ class BaccaratDeskDetail {
   final List<LobbyRoundResult> results;
 
   factory BaccaratDeskDetail.fromJson(Map<String, dynamic> json) {
-    final id = _asInt(json['id']);
-    final gameId = _asInt(json['game_id']);
+    final id = parseJsonInt(json['id']);
+    final gameId = parseJsonInt(json['game_id']);
     if (id == null || gameId == null) {
       throw const FormatException('桌台缺少有效的 ID');
     }
@@ -79,9 +80,9 @@ class BaccaratDeskDetail {
             item['status']?.toString() != 'online_betting_limit') {
           continue;
         }
-        final resultId = _asInt(item['result_id']);
-        final minBet = _asNum(item['min_bet']);
-        final maxBet = _asNum(item['max_bet']);
+        final resultId = parseJsonInt(item['result_id']);
+        final minBet = parseJsonNum(item['min_bet']);
+        final maxBet = parseJsonNum(item['max_bet']);
         if (resultId == null || minBet == null || maxBet == null) continue;
         deskResultRateLimits[resultId] = BaccaratBetLimit(
           minBet: minBet,
@@ -96,15 +97,15 @@ class BaccaratDeskDetail {
       name: json['name']?.toString() ?? '台桌',
       gameName: game['name']?.toString() ?? (type == 'LONGHU' ? '龙虎' : '百家乐'),
       gameType: type,
-      minBet: _asInt(json['min_bet']) ?? 0,
-      maxBet: _asInt(json['max_bet']) ?? 0,
-      sessionId: _asInt(session['id']),
-      sessionNo: _asInt(session['session_no']),
-      lastRoundId: _asInt(lastRound['id']),
-      lastRoundNo: _asInt(lastRound['round_no']),
+      minBet: parseJsonInt(json['min_bet']) ?? 0,
+      maxBet: parseJsonInt(json['max_bet']) ?? 0,
+      sessionId: parseJsonInt(session['id']),
+      sessionNo: parseJsonInt(session['session_no']),
+      lastRoundId: parseJsonInt(lastRound['id']),
+      lastRoundNo: parseJsonInt(lastRound['round_no']),
       singleCamera: _asBool(json['single_camera_flg']),
       deskType: json['desk_type']?.toString() ?? '',
-      bettingSeconds: _asInt(json['online_betting_count_down']) ?? 0,
+      bettingSeconds: parseJsonInt(json['online_betting_count_down']) ?? 0,
       rateLimitEnabled: _asBool(json['rate_limit_flg']),
       deskResultRateLimits: Map.unmodifiable(deskResultRateLimits),
       results: List.unmodifiable(results),
@@ -134,7 +135,7 @@ class BaccaratMemberProfile {
     if (user is! Map) {
       throw const FormatException('会员资料响应缺少 user');
     }
-    final balance = _asNum(user['balance']);
+    final balance = parseJsonNum(user['balance']);
     if (balance == null) {
       throw const FormatException('会员资料响应缺少 balance');
     }
@@ -146,9 +147,9 @@ class BaccaratMemberProfile {
         if (userLimit is! Map) continue;
         final resultLimit = userLimit['resultRateLimit'];
         if (resultLimit is! Map) continue;
-        final resultId = _asInt(resultLimit['result_id']);
-        final minBet = _asNum(resultLimit['min_bet']);
-        final maxBet = _asNum(resultLimit['max_bet']);
+        final resultId = parseJsonInt(resultLimit['result_id']);
+        final minBet = parseJsonNum(resultLimit['min_bet']);
+        final maxBet = parseJsonNum(resultLimit['max_bet']);
         if (resultId == null || minBet == null || maxBet == null) continue;
         limits[resultId] = BaccaratBetLimit(minBet: minBet, maxBet: maxBet);
       }
@@ -179,9 +180,9 @@ class BaccaratResultOption {
     if (value is! Map) {
       throw const FormatException('投注选项必须是对象');
     }
-    final id = _asInt(value['id']);
+    final id = parseJsonInt(value['id']);
     final key = value['key']?.toString() ?? '';
-    final ratio = _asNum(value['ratio']);
+    final ratio = parseJsonNum(value['ratio']);
     if (id == null || key.isEmpty || ratio == null) {
       throw const FormatException('投注选项缺少 ID、key 或赔率');
     }
@@ -190,7 +191,7 @@ class BaccaratResultOption {
       key: key,
       name: value['name']?.toString() ?? key,
       ratio: ratio,
-      position: _asInt(value['position']) ?? 0,
+      position: parseJsonInt(value['position']) ?? 0,
     );
   }
 }
@@ -215,7 +216,7 @@ class BaccaratRoundStatus {
     if (lastRound is! Map || lastRound['status'] == null) {
       throw const FormatException('桌台状态响应缺少 lastRound.status');
     }
-    final seconds = _asInt(data['remaining_seconds']);
+    final seconds = parseJsonInt(data['remaining_seconds']);
     if (seconds == null) {
       throw const FormatException('桌台状态响应缺少 remaining_seconds');
     }
@@ -241,8 +242,8 @@ class BaccaratConfirmedBet {
     if (value is! Map) {
       throw const FormatException('已确认投注必须是对象');
     }
-    final resultId = _asInt(value['result_id']);
-    final amount = _asNum(value['amount']);
+    final resultId = parseJsonInt(value['result_id']);
+    final amount = parseJsonNum(value['amount']);
     if (resultId == null || amount == null) {
       throw const FormatException('已确认投注缺少 result_id 或 amount');
     }
@@ -290,7 +291,7 @@ class BaccaratConfirmedBets {
     }
     return BaccaratConfirmedBets(
       byResultKey: Map.unmodifiable(bets),
-      totalAmount: _asNum(data['totalBetAmount']) ?? 0,
+      totalAmount: parseJsonNum(data['totalBetAmount']) ?? 0,
       serverMessage: message,
     );
   }
@@ -331,17 +332,17 @@ class BaccaratCameraFeed {
   final int position;
 
   factory BaccaratCameraFeed.fromJson(Map<String, dynamic> json) {
-    final id = _asInt(json['id']);
+    final id = parseJsonInt(json['id']);
     final url = json['url']?.toString().trim() ?? '';
     if (id == null || url.isEmpty) {
       throw const FormatException('摄像头缺少 ID 或播放地址');
     }
     return BaccaratCameraFeed(
       cameraId: id,
-      deskId: _asInt(json['desk_id']),
+      deskId: parseJsonInt(json['desk_id']),
       cameraNumber: json['camera_no']?.toString() ?? '',
       url: url,
-      position: _asInt(json['position']) ?? 0,
+      position: parseJsonInt(json['position']) ?? 0,
     );
   }
 }
@@ -368,7 +369,7 @@ class BaccaratLedgerEntry {
       throw const FormatException('投注记录必须是对象');
     }
     return BaccaratLedgerEntry(
-      id: _asInt(value['id']),
+      id: parseJsonInt(value['id']),
       createdAt:
           value['betting_time']?.toString() ??
           value['payment_time']?.toString() ??
@@ -379,21 +380,10 @@ class BaccaratLedgerEntry {
           value['actual_round_results']?.toString() ??
           value['bet_name']?.toString() ??
           '',
-      amount: _asNum(value['betting_amount']) ?? 0,
-      remainingAmount: _asNum(value['remaining_amount']),
+      amount: parseJsonNum(value['betting_amount']) ?? 0,
+      remainingAmount: parseJsonNum(value['remaining_amount']),
     );
   }
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
-}
-
-num? _asNum(Object? value) {
-  if (value is num) return value;
-  return num.tryParse(value?.toString() ?? '');
 }
 
 bool _asBool(Object? value) => value == true || value == 1 || value == '1';

@@ -1,4 +1,4 @@
-/// Detail-page amount text for 总分, 投注, limits, and history.
+/// Live-table amount text for 总分, 投注, limits, history, and result nets.
 ///
 /// The profile and socket send a number (`DECIMAL(10, 2)` rounded to two
 /// places). `1500.00`, `970.00`, and `2100.00` therefore arrive as whole

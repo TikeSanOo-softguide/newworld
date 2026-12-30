@@ -35,16 +35,19 @@ class DetailSyncBuffer {
     ),
   );
 
-  void addTimer(int seconds) =>
-      _add(SyncBufferedEvent.timer(id: _nextId++, seconds: seconds));
+  void addTimer(int deskId, int seconds) => _add(
+    SyncBufferedEvent.timer(id: _nextId++, deskId: deskId, seconds: seconds),
+  );
 
-  void addStatus(String status) =>
-      _add(SyncBufferedEvent.status(id: _nextId++, status: status));
+  void addStatus(int deskId, String status) => _add(
+    SyncBufferedEvent.status(id: _nextId++, deskId: deskId, status: status),
+  );
 
   void addPool(LobbyDeskPoolTotalsUpdate update) =>
       _add(SyncBufferedEvent.pool(id: _nextId++, pool: update));
 
-  void addShoeFinished() => _add(SyncBufferedEvent.shoe(id: _nextId++));
+  void addShoeFinished(int deskId) =>
+      _add(SyncBufferedEvent.shoe(id: _nextId++, deskId: deskId));
 
   void _add(SyncBufferedEvent event) {
     _events.add(event);
@@ -72,6 +75,7 @@ class DetailSyncBuffer {
 class SyncBufferedEvent {
   SyncBufferedEvent.result({required this.id, required this.result})
     : kind = SyncEventKind.result,
+      deskId = result?.deskId,
       cards = null,
       balance = null,
       profilesReady = const {},
@@ -83,6 +87,7 @@ class SyncBufferedEvent {
     required this.id,
     required DeskCardSnapshot snapshot,
   }) : kind = SyncEventKind.cards,
+       deskId = snapshot.deskId,
        result = null,
        cards = snapshot,
        balance = null,
@@ -96,6 +101,7 @@ class SyncBufferedEvent {
     required MemberBalanceChange change,
     required Set<int> profilesReady,
   }) : kind = SyncEventKind.balance,
+       deskId = null,
        result = null,
        cards = null,
        balance = change,
@@ -104,26 +110,33 @@ class SyncBufferedEvent {
        status = null,
        pool = null;
 
-  SyncBufferedEvent.timer({required this.id, required this.seconds})
-    : kind = SyncEventKind.timer,
-      result = null,
-      cards = null,
-      balance = null,
-      profilesReady = const {},
-      status = null,
-      pool = null;
+  SyncBufferedEvent.timer({
+    required this.id,
+    required this.deskId,
+    required this.seconds,
+  }) : kind = SyncEventKind.timer,
+       result = null,
+       cards = null,
+       balance = null,
+       profilesReady = const {},
+       status = null,
+       pool = null;
 
-  SyncBufferedEvent.status({required this.id, required this.status})
-    : kind = SyncEventKind.status,
-      result = null,
-      cards = null,
-      balance = null,
-      profilesReady = const {},
-      seconds = null,
-      pool = null;
+  SyncBufferedEvent.status({
+    required this.id,
+    required this.deskId,
+    required this.status,
+  }) : kind = SyncEventKind.status,
+       result = null,
+       cards = null,
+       balance = null,
+       profilesReady = const {},
+       seconds = null,
+       pool = null;
 
   SyncBufferedEvent.pool({required this.id, required this.pool})
     : kind = SyncEventKind.pool,
+      deskId = pool?.deskId,
       result = null,
       cards = null,
       balance = null,
@@ -131,7 +144,7 @@ class SyncBufferedEvent {
       seconds = null,
       status = null;
 
-  SyncBufferedEvent.shoe({required this.id})
+  SyncBufferedEvent.shoe({required this.id, required this.deskId})
     : kind = SyncEventKind.shoe,
       result = null,
       cards = null,
@@ -143,6 +156,7 @@ class SyncBufferedEvent {
 
   final int id;
   final SyncEventKind kind;
+  final int? deskId;
   final LobbyRoundResult? result;
   final DeskCardSnapshot? cards;
   final MemberBalanceChange? balance;

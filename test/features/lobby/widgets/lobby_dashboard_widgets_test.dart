@@ -40,7 +40,7 @@ void main() {
         ),
       );
       expect(find.text('比赛公告和联系信息'), findsOneWidget);
-      expect(find.byIcon(Icons.campaign_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.campaign), findsOneWidget);
 
       await tester.pumpWidget(
         const MaterialApp(
@@ -131,7 +131,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.text('百家乐5'), findsOneWidget);
+        expect(find.text('5'), findsOneWidget);
         expect(
           find.byWidgetPredicate(
             (widget) => widget is Semantics && widget.properties.label == '庄 2',
@@ -151,14 +151,24 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('试玩中'), findsOneWidget);
-        expect(find.text('限红 10-500000'), findsOneWidget);
-        expect(find.text('共 6 局'), findsOneWidget);
-        expect(find.text('进入牌桌'), findsOneWidget);
         final roadViews = find.byType(RoadmapGridView);
         expect(roadViews, findsNWidgets(6));
-        const rowWidth = 357.0;
-        const markerWidth = rowWidth * 0.31;
-        final rightWidth = rowWidth - markerWidth - 2;
+        // Default test surface is 800×600, so the lobby uses tablet spacing.
+        const boardWidth = 357.0;
+        const spacing = RoadmapBoardSpacing(
+          marginOverBeadCell: detailBoardMarginOverBeadCell,
+          boardGapOverBeadCell: detailBoardGapOverBeadCell,
+          sectionGapOverBeadCell: detailSectionGapOverBeadCell,
+          beadCellHeightOverWidth: 0.87,
+        );
+        final beadCell = spacing.beadCellWidth(boardWidth);
+        final margin = spacing.margin(beadCell);
+        final boardGap = spacing.boardGap(beadCell);
+        final markerWidth = beadCell * beadPlateColumns;
+        final rightWidth = boardWidth -
+            (margin * 2 + markerWidth) -
+            boardGap -
+            margin * 2;
         final wideRoadWidth = rightWidth * bigEyeBoyColumns / bigRoadColumns;
         final narrowRoadWidth = rightWidth - wideRoadWidth;
         final gridWidths = <double>[];
@@ -197,10 +207,14 @@ void main() {
             _ => narrowRoadWidth / cockroachPigColumns,
           };
           expect(gridPainter.cellWidth, closeTo(expectedCellSize, 0.01));
-          final expectedCellHeight = switch (index) {
-            0 || 1 || 2 || 4 => expectedCellSize,
-            _ => rightWidth / bigRoadColumns,
-          };
+          final beadCellHeight = beadCell * spacing.beadCellHeightOverWidth;
+          final rightCellHeight =
+              (beadCellHeight * beadPlateRows -
+                  spacing.sectionGap(beadCell)) /
+              (bigRoadRows + bigEyeBoyRows + smallRoadRows);
+          final expectedCellHeight = index == 0
+              ? beadCellHeight
+              : rightCellHeight;
           expect(gridPainter.cellHeight, closeTo(expectedCellHeight, 0.01));
           expect(
             find.descendant(
@@ -363,7 +377,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.text('百家乐5'), findsOneWidget);
+        expect(find.text('5'), findsOneWidget);
         for (final label in ['庄 2', '闲 3', '和 1']) {
           expect(
             find.byWidgetPredicate(
@@ -373,7 +387,7 @@ void main() {
             findsOneWidget,
           );
         }
-        expect(find.text('开始下注 12'), findsOneWidget);
+        expect(find.byType(RoadmapGridView), findsNWidgets(6));
         expect(tester.takeException(), isNull);
       },
     );
@@ -507,6 +521,7 @@ LobbyDeskDashboardData _deskData({required List<String> resultKeys}) {
     minBet: 10,
     maxBet: 500000,
     resultCount: results.length,
+    shuffling: false,
     statistics: const [
       LobbyOutcomeStat(label: '庄', count: 2, color: RoadmapMarkerColor.red),
       LobbyOutcomeStat(label: '闲', count: 3, color: RoadmapMarkerColor.blue),

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../core/network/json_numbers.dart';
 import '../../lobby/desk_name.dart';
 import '../../lobby/desk_session_state.dart';
 import '../../lobby/models/lobby_round_result.dart';
@@ -236,7 +237,7 @@ class _TableSwitchPanelState extends State<TableSwitchPanel> {
                             itemCount: visible.length,
                             itemBuilder: (context, index) {
                               final desk = visible[index];
-                              final id = _asInt(desk['id']) ?? 0;
+                              final id = parseJsonInt(desk['id']) ?? 0;
                               return _DeskSwitchCard(
                                 desk: desk,
                                 layout: layout,
@@ -268,7 +269,9 @@ class _TableSwitchPanelState extends State<TableSwitchPanel> {
     rows.sort((a, b) {
       final byGame = _gamePosition(a).compareTo(_gamePosition(b));
       if (byGame != 0) return byGame;
-      return (_asInt(a['position']) ?? 0).compareTo(_asInt(b['position']) ?? 0);
+      return (parseJsonInt(a['position']) ?? 0).compareTo(
+        parseJsonInt(b['position']) ?? 0,
+      );
     });
     return rows;
   }
@@ -395,7 +398,7 @@ class _DeskSwitchCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final id = _asInt(desk['id']) ?? 0;
+    final id = parseJsonInt(desk['id']) ?? 0;
     final longhu = _deskType(desk) == 'LONGHU';
     final results = _results(desk);
     final roadmap = results
@@ -800,7 +803,7 @@ String _deskType(Map<String, dynamic> desk) {
 
 int _gamePosition(Map<String, dynamic> desk) {
   final game = desk['game'];
-  if (game is Map) return _asInt(game['position']) ?? 1 << 20;
+  if (game is Map) return parseJsonInt(game['position']) ?? 1 << 20;
   return 1 << 20;
 }
 
@@ -826,7 +829,7 @@ double? _progress(DeskListClock? clock, Map<String, dynamic> desk) {
 }
 
 List<LobbyRoundResult> _results(Map<String, dynamic> desk) {
-  final id = _asInt(desk['id']) ?? 0;
+  final id = parseJsonInt(desk['id']) ?? 0;
   final raw = desk['results'];
   if (raw is! List) return const [];
   final results = <LobbyRoundResult>[];
@@ -838,10 +841,4 @@ List<LobbyRoundResult> _results(Map<String, dynamic> desk) {
     }
   }
   return results;
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
 }

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/network/app_endpoints.dart';
+import '../../core/network/json_numbers.dart';
 import '../lobby/models/lobby_round_result.dart';
 
 final lobbyPreloadProvider =
@@ -23,7 +24,7 @@ class LobbyPreloadNotifier extends Notifier<LobbySnapshot> {
   void upsertResult(LobbyRoundResult result) {
     final desks = state.desks
         .map((desk) {
-          if (_asInt(desk['id']) != result.deskId) return desk;
+          if (parseJsonInt(desk['id']) != result.deskId) return desk;
           final current = _parseDeskResults(result.deskId, desk['results']);
           final merged = mergeLobbyRoundResults(current, [result]);
           return {
@@ -42,7 +43,7 @@ class LobbyPreloadNotifier extends Notifier<LobbySnapshot> {
   }) {
     final desks = state.desks
         .map((desk) {
-          final deskId = _asInt(desk['id']);
+          final deskId = parseJsonInt(desk['id']);
           if (deskId == null || !histories.containsKey(deskId)) return desk;
           final currentSessionId = _sessionId(desk['session']);
           final nextSessionId = sessionIds[deskId];
@@ -77,7 +78,7 @@ class LobbyPreloadNotifier extends Notifier<LobbySnapshot> {
   }) {
     final desks = state.desks
         .map((desk) {
-          final deskId = _asInt(desk['id']);
+          final deskId = parseJsonInt(desk['id']);
           if (deskId == null || !sessions.containsKey(deskId)) return desk;
           return {
             ...desk,
@@ -119,16 +120,7 @@ Object? _copyDeskValue(Object? value) {
 
 int? _sessionId(Object? raw) {
   final session = raw is Map ? raw : null;
-  final id = session?['id'];
-  if (id is int) return id;
-  if (id is num) return id.toInt();
-  return int.tryParse(id?.toString() ?? '');
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
+  return parseJsonInt(session?['id']);
 }
 
 class LobbySnapshot {

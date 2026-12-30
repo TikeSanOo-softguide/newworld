@@ -7,6 +7,7 @@ import 'package:socket_io_client/socket_io_client.dart' as socket_io;
 import '../../../core/config/app_config.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/json_numbers.dart';
 import '../../../core/storage/secure_storage.dart';
 import '../models/lobby_round_result.dart';
 import 'live_table_events.dart';
@@ -617,7 +618,7 @@ class LobbySocketService {
             _protocolErrors.add(error.message);
           }
         case 'updateTimer':
-          final seconds = _asInt(payload);
+          final seconds = parseJsonInt(payload);
           if (seconds == null) {
             _invalidDeskUpdate(deskId, 'updateTimer');
             return;
@@ -1108,7 +1109,7 @@ LobbyDeskPoolTotalsUpdate _poolTotalsUpdate(int deskId, Object? payload) {
   if (payload is! Map) {
     throw const FormatException('Pool totals payload must be an object');
   }
-  final roundId = _asInt(payload['round_id']);
+  final roundId = parseJsonInt(payload['round_id']);
   final poolType = payload['pool_type']?.toString();
   final totals = _numericMap(payload['totals']);
   final displayTotals = _numericMap(payload['display_totals']);
@@ -1131,22 +1132,11 @@ Map<String, num>? _numericMap(Object? value) {
   if (value is! Map) return null;
   final output = <String, num>{};
   for (final entry in value.entries) {
-    final number = entry.value;
-    if (number is num) {
-      output[entry.key.toString()] = number;
-    } else {
-      final parsed = num.tryParse(number?.toString() ?? '');
-      if (parsed == null) return null;
-      output[entry.key.toString()] = parsed;
-    }
+    final parsed = parseJsonNum(entry.value);
+    if (parsed == null) return null;
+    output[entry.key.toString()] = parsed;
   }
   return output;
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
 }
 
 String socketDiagnosticTimestamp() {

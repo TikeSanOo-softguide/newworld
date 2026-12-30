@@ -106,19 +106,111 @@ double detailRoadFooterVerticalPadding(double width) {
 double _footerStatsFontSize(double width) =>
     (_footerFontSize(width) * 0.9).clamp(11.0, 18.0);
 
-DetailStatusNoticeMetrics detailRoadStatusNoticeMetrics(double boardWidth) {
+DetailStatusNoticeMetrics detailRoadStatusNoticeMetrics(
+  double boardWidth, {
+  double? maxHeight,
+  String text = '',
+}) {
   final font = _footerFontSize(boardWidth);
   final pad = font * 0.18;
   final compact = boardWidth < detailCompactWidthBreakpoint;
   final fontSize = compact
       ? (font * 1.7).clamp(16.0, 20.0).toDouble()
       : (font * 1.7).clamp(18.0, 32.0).toDouble();
-  return DetailStatusNoticeMetrics(
+  final metrics = DetailStatusNoticeMetrics(
     width: boardWidth,
     fontSize: fontSize,
     horizontalPadding: compact ? 8.0 : pad * 1.5,
     verticalPadding: compact ? font * 1.6 : font * 2.2,
   );
+  if (maxHeight == null || !maxHeight.isFinite || maxHeight <= 0) {
+    return metrics;
+  }
+  return _fitDetailRoadStatusNoticeMetrics(
+    metrics: metrics,
+    maxHeight: maxHeight,
+    text: text,
+  );
+}
+
+/// Keeps the reference band when the board is tall enough. Short boards
+/// lose vertical padding first so the phrase can stay at the reference size.
+DetailStatusNoticeMetrics _fitDetailRoadStatusNoticeMetrics({
+  required DetailStatusNoticeMetrics metrics,
+  required double maxHeight,
+  required String text,
+}) {
+  const readableMinFontSize = 16.0;
+  final textWidth = math.max(
+    0.0,
+    metrics.width - metrics.horizontalPadding * 2,
+  );
+  double bandHeight(double fontSize, double verticalPadding) {
+    return _statusNoticeTextHeight(
+          text: text,
+          fontSize: fontSize,
+          maxWidth: textWidth,
+        ) +
+        verticalPadding * 2;
+  }
+
+  if (bandHeight(metrics.fontSize, metrics.verticalPadding) <= maxHeight + 0.01) {
+    return metrics;
+  }
+
+  var fontSize = metrics.fontSize;
+  var verticalPadding = metrics.verticalPadding;
+  final paddedTextHeight = bandHeight(fontSize, 0);
+  if (paddedTextHeight <= maxHeight + 0.01) {
+    verticalPadding = math.max(0.0, (maxHeight - paddedTextHeight) / 2);
+    return DetailStatusNoticeMetrics(
+      width: metrics.width,
+      fontSize: fontSize,
+      horizontalPadding: metrics.horizontalPadding,
+      verticalPadding: verticalPadding,
+    );
+  }
+
+  verticalPadding = 0;
+  while (fontSize > readableMinFontSize &&
+      bandHeight(fontSize, verticalPadding) > maxHeight + 0.01) {
+    fontSize = math.max(readableMinFontSize, fontSize - 0.5);
+  }
+  final fittedTextHeight = bandHeight(fontSize, 0);
+  if (fittedTextHeight < maxHeight) {
+    verticalPadding = math.min(
+      metrics.verticalPadding,
+      (maxHeight - fittedTextHeight) / 2,
+    );
+  }
+  return DetailStatusNoticeMetrics(
+    width: metrics.width,
+    fontSize: fontSize,
+    horizontalPadding: metrics.horizontalPadding,
+    verticalPadding: verticalPadding,
+  );
+}
+
+double _statusNoticeTextHeight({
+  required String text,
+  required double fontSize,
+  required double maxWidth,
+}) {
+  final painter = TextPainter(
+    text: TextSpan(
+      text: text.isEmpty ? ' ' : text,
+      style: TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w700,
+        height: 1.1,
+      ),
+    ),
+    textAlign: TextAlign.center,
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: maxWidth);
+  final height = painter.height;
+  painter.dispose();
+  return height;
 }
 
 /// Fits [detailRoadCellHeightOverWidth] into [maxHeight] without clipping.
@@ -423,12 +515,6 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
             ],
           ];
           final statusText = widget.statusText;
-          final statusBand = statusText == null || statusText.isEmpty
-              ? null
-              : DetailStatusNoticeBand(
-                  text: statusText,
-                  metrics: detailRoadStatusNoticeMetrics(width),
-                );
           final bounded = constraints.maxHeight.isFinite;
           // Tight gutters so the boxed stats rail sits just under the grids.
           final footerGap = math.max(1.5, pad * 0.9);
@@ -519,12 +605,25 @@ class _BaccaratRoadmapPanelState extends State<BaccaratRoadmapPanel>
             fit: StackFit.expand,
             children: [
               grid,
-              if (statusBand != null)
+              if (statusText != null && statusText.isNotEmpty)
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [statusBand],
+                    child: LayoutBuilder(
+                      builder: (context, overlayConstraints) {
+                        return Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            DetailStatusNoticeBand(
+                              text: statusText,
+                              metrics: detailRoadStatusNoticeMetrics(
+                                width,
+                                maxHeight: overlayConstraints.maxHeight,
+                                text: statusText,
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),

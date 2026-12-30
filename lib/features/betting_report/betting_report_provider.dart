@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/network/json_numbers.dart';
 import '../../core/storage/secure_storage.dart';
 import 'betting_report_dates.dart';
 import 'betting_report_repository.dart';
@@ -125,7 +126,7 @@ class BettingReportNotifier extends Notifier<BettingReportState> {
       if (user is Map) {
         state = state.copyWith(
           commissionEnabled: _asBool(user['commission_flg']),
-          unsettledCommission: _asNum(user['unsettled_commission']) ?? 0,
+          unsettledCommission: parseJsonNum(user['unsettled_commission']) ?? 0,
         );
       }
     } catch (_) {}
@@ -245,11 +246,6 @@ class BettingReportNotifier extends Notifier<BettingReportState> {
 }
 
 bool _asBool(Object? value) => value == true || value == 1 || value == '1';
-
-num? _asNum(Object? value) {
-  if (value is num) return value;
-  return num.tryParse(value?.toString() ?? '');
-}
 
 String _formatAmount(num value) {
   final doubleValue = value.toDouble();

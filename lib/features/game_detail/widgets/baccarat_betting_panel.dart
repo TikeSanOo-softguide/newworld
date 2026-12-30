@@ -6,8 +6,13 @@ import 'package:flutter/material.dart';
 import '../../lobby/realtime/live_table_events.dart';
 import '../betting_chip_stack.dart';
 import '../baccarat_detail_models.dart';
+import '../detail_amount_format.dart';
 import '../detail_layout_breakpoints.dart';
 import '../longhu_board_spec.dart';
+import 'amount_metric.dart';
+import 'betting_action_icon_button.dart';
+import 'betting_board_grid_painter.dart';
+import 'betting_zone_stage_actions.dart';
 import 'live_card_overlay.dart';
 
 /// Selected chip paints a thin gold ring + soft glow outside [chipSide].
@@ -252,7 +257,7 @@ class BaccaratBettingPanel extends StatelessWidget {
                         child: _BoardResultWinners(
                           winners: resultWinners,
                           child: CustomPaint(
-                            painter: _BettingBoardGridPainter(longhu: longhu),
+                            painter: BettingBoardGridPainter(longhu: longhu),
                             child: longhu
                                 ? _longhuBoard(
                                     options,
@@ -1465,23 +1470,23 @@ class BaccaratBettingPanel extends StatelessWidget {
                   children: [
                     Expanded(
                       flex: compact ? 1 : 4,
-                      child: _AmountMetric(
+                      child: AmountMetric(
                         label: '总分',
-                        value: _formatAmount(balance),
+                        value: formatDetailAmount(balance),
                         compact: compact,
                       ),
                     ),
                     Expanded(
                       flex: compact ? 1 : 3,
-                      child: _AmountMetric(
+                      child: AmountMetric(
                         label: '投注',
-                        value: _formatAmount(totalBet),
+                        value: formatDetailAmount(totalBet),
                         compact: compact,
                       ),
                     ),
                     SizedBox(
                       width: actionButtonWidth,
-                      child: _ActionIconButton(
+                      child: BettingActionIconButton(
                         label: '在线客服',
                         onPressed: onCustomerService,
                         compact: compact,
@@ -1490,7 +1495,7 @@ class BaccaratBettingPanel extends StatelessWidget {
                     SizedBox(width: compact ? 4 : 8),
                     SizedBox(
                       width: actionButtonWidth,
-                      child: _ActionIconButton(
+                      child: BettingActionIconButton(
                         label: '下注记录',
                         showDot: true,
                         onPressed: onHistory,
@@ -1944,92 +1949,6 @@ class _ChipStripState extends State<_ChipStrip> {
   }
 }
 
-class _BettingBoardGridPainter extends CustomPainter {
-  const _BettingBoardGridPainter({required this.longhu});
-
-  final bool longhu;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final shadowPaint = Paint()
-      ..color = const Color(0xFF05273F)
-      ..strokeWidth = 2.0
-      ..strokeCap = StrokeCap.butt
-      ..isAntiAlias = false
-      ..style = PaintingStyle.stroke;
-
-    final highlightPaint = Paint()
-      ..color = const Color(0xFF306488)
-      ..strokeWidth = 2.0
-      ..strokeCap = StrokeCap.butt
-      ..isAntiAlias = false
-      ..style = PaintingStyle.stroke;
-
-    void drawVerticalGroove(double x, double top, double bottom) {
-      canvas.drawLine(
-        Offset(x - 0.5, top),
-        Offset(x - 0.5, bottom),
-        highlightPaint,
-      );
-      canvas.drawLine(
-        Offset(x + 0.5, top),
-        Offset(x + 0.5, bottom),
-        shadowPaint,
-      );
-    }
-
-    void drawHorizontalGroove(double y, double left, double right) {
-      canvas.drawLine(
-        Offset(left, y - 0.5),
-        Offset(right, y - 0.5),
-        shadowPaint,
-      );
-      canvas.drawLine(
-        Offset(left, y + 0.5),
-        Offset(right, y + 0.5),
-        highlightPaint,
-      );
-    }
-
-    if (longhu) {
-      const outerBorderWidth = 2.0;
-      final topHeight = size.height * 0.50;
-      final innerWidth = size.width - outerBorderWidth * 2;
-      drawHorizontalGroove(topHeight, 0, size.width);
-      drawVerticalGroove(
-        outerBorderWidth + innerWidth / 3,
-        topHeight + 1.0,
-        size.height - outerBorderWidth,
-      );
-      drawVerticalGroove(
-        outerBorderWidth + innerWidth * 2 / 3,
-        topHeight + 1.0,
-        size.height - outerBorderWidth,
-      );
-      return;
-    }
-
-    final left = size.width * 0.29;
-    final center = size.width * 0.5;
-    final right = size.width * 0.71;
-    final topLevel = size.height / 3;
-    final middleLevel = size.height * 2 / 3;
-
-    // Draw horizontal grooves first so vertical seams stay continuous and
-    // horizontal dividers butt cleanly against them with no rounded corners.
-    drawHorizontalGroove(topLevel, 0, size.width);
-    drawHorizontalGroove(middleLevel, left + 1.0, right - 1.0);
-
-    drawVerticalGroove(left, 0, size.height);
-    drawVerticalGroove(right, 0, size.height);
-    drawVerticalGroove(center, 0, middleLevel - 1.0);
-  }
-
-  @override
-  bool shouldRepaint(_BettingBoardGridPainter oldDelegate) =>
-      oldDelegate.longhu != longhu;
-}
-
 class _BetZone extends StatelessWidget {
   const _BetZone({
     required this.compact,
@@ -2220,7 +2139,7 @@ class _BetZone extends StatelessWidget {
                     right: 4,
                     child: IgnorePointer(
                       child: Text(
-                        _formatAmount(stake),
+                        formatDetailAmount(stake),
                         key: ValueKey('zone-amount-${option?.id}'),
                         style: TextStyle(
                           color: const Color(0xFFE2BF29),
@@ -2295,7 +2214,7 @@ class _BetZone extends StatelessWidget {
                     left: 2,
                     right: 2,
                     bottom: 3,
-                    child: _ZoneStageActions(
+                    child: BettingZoneStageActions(
                       compact: compact,
                       resultId: option?.id,
                       submitting: submitting,
@@ -2380,132 +2299,6 @@ class _BetZone extends StatelessWidget {
       outlineWidthFactor: outlineWidthFactor,
       size: size,
       flash: flash,
-    );
-  }
-}
-
-class _ZoneStageActions extends StatelessWidget {
-  const _ZoneStageActions({
-    required this.compact,
-    required this.resultId,
-    required this.submitting,
-    required this.canConfirm,
-    required this.onConfirm,
-    required this.onCancel,
-  });
-
-  final bool compact;
-  final int? resultId;
-  final bool submitting;
-  final bool canConfirm;
-  final VoidCallback onConfirm;
-  final VoidCallback onCancel;
-
-  @override
-  Widget build(BuildContext context) {
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _StageButton(
-            key: ValueKey('zone-confirm-$resultId'),
-            label: '确定',
-            compact: compact,
-            color: const Color(0xFF009900),
-            borderColor: const Color(0xFFD0D0D0),
-            enabled: canConfirm,
-            loading: submitting,
-            onPressed: onConfirm,
-          ),
-          SizedBox(width: compact ? 6 : 31),
-          _StageButton(
-            key: ValueKey('zone-cancel-$resultId'),
-            label: '取消',
-            compact: compact,
-            color: const Color(0xFFFE0000),
-            enabled: !submitting,
-            loading: false,
-            onPressed: onCancel,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StageButton extends StatelessWidget {
-  const _StageButton({
-    super.key,
-    required this.label,
-    required this.compact,
-    required this.color,
-    required this.enabled,
-    required this.loading,
-    required this.onPressed,
-    this.borderColor,
-  });
-
-  final String label;
-  final bool compact;
-  final Color color;
-  final Color? borderColor;
-  final bool enabled;
-  final bool loading;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final fill = enabled ? color : color.withValues(alpha: 0.45);
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: label,
-      child: SizedBox(
-        width: compact ? 48 : 68,
-        height: compact ? 38 : 47,
-        child: Material(
-          color: fill,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(4),
-            side: BorderSide(
-              color: borderColor ?? Colors.transparent,
-              width: borderColor == null ? 0 : 1.5,
-            ),
-          ),
-          child: InkWell(
-            onTap: enabled ? onPressed : null,
-            customBorder: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Center(
-              child: loading
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : Text(
-                      label,
-                      style:
-                          const TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            height: 1,
-                            letterSpacing: 8,
-                          ).copyWith(
-                            fontSize: compact ? 14 : 18,
-                            letterSpacing: compact ? 2 : 8,
-                          ),
-                    ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -2877,140 +2670,6 @@ class _ChipButtonState extends State<_ChipButton>
   }
 }
 
-class _AmountMetric extends StatelessWidget {
-  const _AmountMetric({
-    required this.label,
-    required this.value,
-    required this.compact,
-  });
-
-  final String label;
-  final String value;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    return FittedBox(
-      alignment: Alignment.centerLeft,
-      fit: BoxFit.scaleDown,
-      child: RichText(
-        text: TextSpan(
-          text: '$label:$value',
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: compact ? 17 : 24,
-            fontWeight: compact ? FontWeight.w500 : FontWeight.w600,
-            height: 1,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _HistoryNotificationDot extends StatefulWidget {
-  const _HistoryNotificationDot({required this.size});
-
-  final double size;
-
-  @override
-  State<_HistoryNotificationDot> createState() =>
-      _HistoryNotificationDotState();
-}
-
-class _HistoryNotificationDotState extends State<_HistoryNotificationDot>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<Color?> _color;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 1),
-    )..repeat(reverse: true);
-    _color = ColorTween(
-      begin: const Color(0xFF49B4F5),
-      end: const Color(0xFFF2172D),
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _color,
-      builder: (context, _) => DecoratedBox(
-        key: const ValueKey('history-notification-dot'),
-        decoration: BoxDecoration(color: _color.value, shape: BoxShape.circle),
-        child: SizedBox(width: widget.size, height: widget.size),
-      ),
-    );
-  }
-}
-
-class _ActionIconButton extends StatelessWidget {
-  const _ActionIconButton({
-    required this.label,
-    required this.onPressed,
-    required this.compact,
-    this.showDot = false,
-  });
-
-  final String label;
-  final VoidCallback onPressed;
-  final bool compact;
-  final bool showDot;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextButton(
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        visualDensity: VisualDensity.compact,
-        padding: EdgeInsets.symmetric(
-          horizontal: compact ? 5 : 8,
-          vertical: compact ? 5 : 6,
-        ),
-        backgroundColor: const Color(0xFF1669A6),
-        foregroundColor: Colors.white,
-        minimumSize: Size(0, compact ? 30 : 44),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(compact ? 15 : 16),
-          side: const BorderSide(color: Color(0xFF3FA7ED), width: 1),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.max,
-        children: [
-          if (showDot) ...[
-            _HistoryNotificationDot(size: compact ? 6 : 8),
-            SizedBox(width: compact ? 3 : 4),
-          ],
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: compact ? 14 : 18, height: 1),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-String _formatAmount(num amount) =>
-    amount == amount.roundToDouble() ? amount.toInt().toString() : '$amount';
-
 String _formatOdds(num odds) {
   final value = odds.toString();
   return value.endsWith('.0') ? value.substring(0, value.length - 2) : value;
@@ -3331,7 +2990,7 @@ class _LonghuSideCell extends StatelessWidget {
                       right: 2,
                       child: IgnorePointer(
                         child: Text(
-                          _formatAmount(stake),
+                          formatDetailAmount(stake),
                           key: ValueKey('zone-amount-${option?.id}'),
                           style: TextStyle(
                             color: const Color(0xFFE2BF29),
@@ -3403,7 +3062,7 @@ class _LonghuSideCell extends StatelessWidget {
                       left: 1,
                       right: 1,
                       bottom: 2,
-                      child: _ZoneStageActions(
+                      child: BettingZoneStageActions(
                         compact: compact,
                         resultId: option?.id,
                         submitting: submitting,

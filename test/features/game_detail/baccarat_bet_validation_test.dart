@@ -200,4 +200,91 @@ void main() {
       );
     },
   );
+
+  test('Longhu enforces round > 30 restriction and per-result side limits', () {
+    const longhuDesk = BaccaratDeskDetail(
+      id: 8,
+      gameId: 3,
+      name: '龙虎8台',
+      gameName: '龙虎',
+      gameType: 'LONGHU',
+      minBet: 100,
+      maxBet: 50000,
+      sessionId: 1,
+      lastRoundId: 100,
+      lastRoundNo: 31,
+      singleCamera: false,
+      rateLimitEnabled: true,
+      deskResultRateLimits: {
+        1: BaccaratBetLimit(minBet: 0, maxBet: 500),
+        2: BaccaratBetLimit(minBet: 0, maxBet: 500),
+        4: BaccaratBetLimit(minBet: 0, maxBet: 300),
+        5: BaccaratBetLimit(minBet: 0, maxBet: 300),
+      },
+      results: [],
+    );
+    const longhuOptions = [
+      BaccaratResultOption(id: 1, key: 'dragon', name: '龙', ratio: 0.97, position: 1),
+      BaccaratResultOption(id: 2, key: 'tiger', name: '虎', ratio: 0.97, position: 2),
+      BaccaratResultOption(id: 3, key: 'tie', name: '和', ratio: 40, position: 3),
+      BaccaratResultOption(id: 4, key: 'dragonSingle', name: '龙单', ratio: 0.75, position: 4),
+      BaccaratResultOption(id: 5, key: 'dragonRed', name: '龙红', ratio: 0.9, position: 5),
+    ];
+
+    // Round 31 restricts dragonSingle / odd-even side bets.
+    final restrictedError = validateBaccaratBetBatch(
+      desk: longhuDesk,
+      options: longhuOptions,
+      confirmedBets: const {},
+      pendingBets: const {4: 100},
+      memberLimits: const {},
+      roundPoolTotals: const {},
+      roundPoolTotalsAvailable: false,
+      balance: 5000,
+      roundNo: 31,
+    );
+    expect(restrictedError, '现在不能下注!');
+
+    // Round 30 allows dragonSingle within limits.
+    final round30Ok = validateBaccaratBetBatch(
+      desk: longhuDesk,
+      options: longhuOptions,
+      confirmedBets: const {},
+      pendingBets: const {4: 100},
+      memberLimits: const {},
+      roundPoolTotals: const {},
+      roundPoolTotalsAvailable: false,
+      balance: 5000,
+      roundNo: 30,
+    );
+    expect(round30Ok, isNull);
+
+    // Side-bet per-result desk limit is enforced directly.
+    final sideLimitError = validateBaccaratBetBatch(
+      desk: longhuDesk,
+      options: longhuOptions,
+      confirmedBets: const {},
+      pendingBets: const {5: 200},
+      memberLimits: const {},
+      roundPoolTotals: const {'dragonRed': 200},
+      roundPoolTotalsAvailable: true,
+      balance: 5000,
+      roundNo: 31,
+    );
+    expect(sideLimitError, '超过台面限额，下注失败');
+
+    // Dragon/Tiger uses guest difference |dragon - tiger| <= maxBet.
+    final guestLimitError = validateBaccaratBetBatch(
+      desk: longhuDesk,
+      options: longhuOptions,
+      confirmedBets: const {},
+      pendingBets: const {1: 600},
+      memberLimits: const {},
+      roundPoolTotals: const {'dragon': 5000, 'tiger': 4900},
+      roundPoolTotalsAvailable: true,
+      balance: 5000,
+      roundNo: 31,
+    );
+    expect(guestLimitError, '超过台面限额，下注失败');
+  });
 }

@@ -1,3 +1,5 @@
+import '../../core/network/json_numbers.dart';
+
 /// Whether the list page should keep the 洗牌中... overlay.
 ///
 /// `GET /api/user/desks` returns `last_round` as the latest [GameRound] row
@@ -15,11 +17,11 @@ bool deskIsShuffling(Object? desk) {
   final round = desk['last_round'];
   if (round is! Map) return true;
 
-  final roundId = _asInt(round['id']);
+  final roundId = parseJsonInt(round['id']);
   if (roundId == null || roundId <= 0) return true;
 
-  final sessionId = _asInt(session['id']);
-  final roundSessionId = _asInt(round['session_id']);
+  final sessionId = parseJsonInt(session['id']);
+  final roundSessionId = parseJsonInt(round['session_id']);
   if (sessionId != null &&
       roundSessionId != null &&
       roundSessionId != sessionId) {
@@ -39,10 +41,4 @@ bool _hasRecordedResults(Object? results) {
     if (key.isNotEmpty) return true;
   }
   return false;
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
 }

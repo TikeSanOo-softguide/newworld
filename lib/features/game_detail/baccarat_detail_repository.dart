@@ -1,5 +1,6 @@
 import '../../core/network/api_client.dart';
 import '../../core/network/app_endpoints.dart';
+import '../../core/network/json_numbers.dart';
 import '../lobby/realtime/lobby_socket_service.dart';
 import 'baccarat_detail_models.dart';
 import 'repeat_bet.dart';
@@ -22,7 +23,7 @@ class BaccaratDetailRepository {
     }
     for (final item in desks) {
       if (item is! Map) continue;
-      final id = _asInt(item['id']);
+      final id = parseJsonInt(item['id']);
       if (id == deskId) {
         return BaccaratDeskDetail.fromJson(Map<String, dynamic>.from(item));
       }
@@ -196,7 +197,7 @@ class BaccaratPoolTotals {
     if (data is! Map) {
       throw const FormatException('台面投注汇总响应缺少 data');
     }
-    final roundId = _asInt(data['round_id']);
+    final roundId = parseJsonInt(data['round_id']);
     final poolType = data['pool_type']?.toString();
     final totals = _numericMap(data['totals']);
     final displayTotals = _numericMap(data['display_totals']);
@@ -253,8 +254,8 @@ class BaccaratBetSubmission {
   final BaccaratConfirmedBets confirmedBets;
 
   factory BaccaratBetSubmission.fromJson(Map data) {
-    final totalAmount = _asNum(data['totalBetAmount']);
-    final balance = _asNum(data['remainingBalance']);
+    final totalAmount = parseJsonNum(data['totalBetAmount']);
+    final balance = parseJsonNum(data['remainingBalance']);
     if (totalAmount == null || balance == null) {
       throw const FormatException('投注响应缺少 totalBetAmount 或 remainingBalance');
     }
@@ -294,22 +295,11 @@ String _dateString(DateTime date) =>
     '${date.month.toString().padLeft(2, '0')}-'
     '${date.day.toString().padLeft(2, '0')}';
 
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
-}
-
-num? _asNum(Object? value) {
-  if (value is num) return value;
-  return num.tryParse(value?.toString() ?? '');
-}
-
 Map<String, num>? _numericMap(Object? value) {
   if (value is! Map) return null;
   final parsed = <String, num>{};
   for (final entry in value.entries) {
-    final amount = _asNum(entry.value);
+    final amount = parseJsonNum(entry.value);
     if (amount == null) return null;
     parsed[entry.key.toString()] = amount;
   }

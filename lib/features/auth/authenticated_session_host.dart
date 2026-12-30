@@ -6,7 +6,6 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/network/network_connectivity.dart';
-import '../../core/network/network_status_layer.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/secure_storage.dart';
 import '../lobby/lobby_repository.dart';
@@ -15,6 +14,7 @@ import '../lobby/realtime/live_table_events.dart';
 import '../lobby/realtime/lobby_watch_set.dart';
 import '../preload/lobby_preload.dart';
 import 'auth_service.dart';
+import 'network_offline_overlays.dart';
 import 'no_bet_auto_logout_watcher.dart';
 import 'widgets/no_bet_auto_logout_dialog.dart';
 

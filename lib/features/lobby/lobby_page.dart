@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 
 import '../../core/network/api_client.dart';
+import '../../core/network/json_numbers.dart';
 import 'lobby_repository.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/secure_storage.dart';
@@ -236,10 +237,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         .read(lobbyPreloadProvider)
         .setting('pc_popup_announcement');
     if (notice == null || notice.trim().isEmpty) return;
-    await showCommonNoticeModal(
-      context: context,
-      message: notice.trim(),
-    );
+    await showCommonNoticeModal(context: context, message: notice.trim());
     if (mounted) context.go(AppRoutes.lobby);
   }
 
@@ -345,7 +343,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         if (rawDesk is! Map) {
           throw const FormatException('桌台同步响应包含无效桌台');
         }
-        final deskId = _asInt(rawDesk['id']);
+        final deskId = parseJsonInt(rawDesk['id']);
         if (deskId == null) {
           throw const FormatException('桌台同步响应缺少桌台 ID');
         }
@@ -357,7 +355,9 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
             .map((result) => LobbyRoundResult.fromApi(deskId, result))
             .toList(growable: false);
         final session = rawDesk['session'];
-        sessionIds[deskId] = session is Map ? _asInt(session['id']) : null;
+        sessionIds[deskId] = session is Map
+            ? parseJsonInt(session['id'])
+            : null;
         lastRounds[deskId] = rawDesk['last_round'];
       }
       if (!mounted || !_isCurrentSession(sessionGeneration)) return;
@@ -441,14 +441,16 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     if (token == null || token.isEmpty || deskIds.isEmpty) return;
     try {
       final rawDesks = await ref.read(lobbyRepositoryProvider).getDesks(token);
-      if (rawDesks == null || !mounted || !_isCurrentSession(sessionGeneration)) {
+      if (rawDesks == null ||
+          !mounted ||
+          !_isCurrentSession(sessionGeneration)) {
         return;
       }
       final sessions = <int, Object?>{};
       final lastRounds = <int, Object?>{};
       for (final rawDesk in rawDesks) {
         if (rawDesk is! Map) continue;
-        final deskId = _asInt(rawDesk['id']);
+        final deskId = parseJsonInt(rawDesk['id']);
         if (deskId == null || !deskIds.contains(deskId)) continue;
         sessions[deskId] = rawDesk['session'];
         lastRounds[deskId] = rawDesk['last_round'];
@@ -477,13 +479,13 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     final next = Map<int, DeskCountdown>.of(_rounds);
     final revisions = <int, int>{};
     for (final row in desks) {
-      final id = _asInt(row['id']);
+      final id = parseJsonInt(row['id']);
       if (id != null) revisions[id] = _clockRevisions[id] ?? 0;
     }
     var failed = false;
     await Future.wait(
       desks.map((row) async {
-        final id = _asInt(row['id']);
+        final id = parseJsonInt(row['id']);
         if (id == null) return;
         try {
           final json = await lobby.lastRoundStatus(id, token);
@@ -494,7 +496,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
               ? lastRound['status']?.toString()
               : null;
           if ((_clockRevisions[id] ?? 0) != revisions[id]) return;
-          final remainingSeconds = _asInt(data['remaining_seconds']) ?? 0;
+          final remainingSeconds = parseJsonInt(data['remaining_seconds']) ?? 0;
           _clocks[id] = const DeskBettingClock().applyHttp(
             status: status ?? 'active',
             remainingSeconds: remainingSeconds,
@@ -508,11 +510,12 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
             status: status,
             remainingSeconds: remainingSeconds,
             synchronizedAt: _monotonicClock.elapsed,
-            configuredDuration: _asInt(row['online_betting_count_down']) ?? 0,
-            sessionId: session is Map ? _asInt(session['id']) : null,
+            configuredDuration:
+                parseJsonInt(row['online_betting_count_down']) ?? 0,
+            sessionId: session is Map ? parseJsonInt(session['id']) : null,
             roundId:
-                (lastRound is Map ? _asInt(lastRound['id']) : null) ??
-                (rowRound is Map ? _asInt(rowRound['id']) : null),
+                (lastRound is Map ? parseJsonInt(lastRound['id']) : null) ??
+                (rowRound is Map ? parseJsonInt(rowRound['id']) : null),
             bettingStarted:
                 previous?.status != null &&
                 previous?.status != 'betting' &&
@@ -883,7 +886,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     if (!mounted || deskId <= 0) return;
     Map<String, dynamic>? desk;
     for (final row in ref.read(lobbyPreloadProvider).desks) {
-      if (_asInt(row['id']) == deskId) {
+      if (parseJsonInt(row['id']) == deskId) {
         desk = row;
         break;
       }
@@ -898,9 +901,10 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
         status: status,
         remainingSeconds: seconds,
         synchronizedAt: _monotonicClock.elapsed,
-        configuredDuration: _asInt(desk?['online_betting_count_down']) ?? 0,
-        sessionId: session is Map ? _asInt(session['id']) : null,
-        roundId: round is Map ? _asInt(round['id']) : null,
+        configuredDuration:
+            parseJsonInt(desk?['online_betting_count_down']) ?? 0,
+        sessionId: session is Map ? parseJsonInt(session['id']) : null,
+        roundId: round is Map ? parseJsonInt(round['id']) : null,
         bettingStarted: bettingStarted,
       );
     });
@@ -1013,14 +1017,14 @@ List<_GameItem> _games(List<Map<String, dynamic>> raw) {
   for (final row in raw) {
     final type = row['type']?.toString() ?? '';
     if (type.toUpperCase() == 'NIUNIU') continue;
-    final id = _asInt(row['id']);
+    final id = parseJsonInt(row['id']);
     if (id == null) continue;
     games.add(
       _GameItem(
         id: id,
         name: row['name']?.toString() ?? '',
         type: type,
-        position: _asInt(row['position']) ?? 1 << 20,
+        position: parseJsonInt(row['position']) ?? 1 << 20,
       ),
     );
   }
@@ -1046,9 +1050,9 @@ List<_DeskItem> _desks(
     final gameMap = game is Map ? Map<String, dynamic>.from(game) : null;
     final type = gameMap?['type']?.toString() ?? '';
     if (selectedType != null && type != selectedType) continue;
-    final gameIdValue = _asInt(row['game_id']);
+    final gameIdValue = parseJsonInt(row['game_id']);
     final known = gameIdValue == null ? null : gameById[gameIdValue];
-    final id = _asInt(row['id']);
+    final id = parseJsonInt(row['id']);
     if (id == null) continue;
     final results = row['results'];
     final roundResults = <LobbyRoundResult>[];
@@ -1073,10 +1077,10 @@ List<_DeskItem> _desks(
         gameName: gameMap?['name']?.toString() ?? known?.name ?? '',
         gameType: type,
         gamePosition:
-            _asInt(gameMap?['position']) ?? known?.position ?? 1 << 20,
-        position: _asInt(row['position']) ?? 0,
-        minBet: _asInt(row['min_bet']) ?? 0,
-        maxBet: _asInt(row['max_bet']) ?? 0,
+            parseJsonInt(gameMap?['position']) ?? known?.position ?? 1 << 20,
+        position: parseJsonInt(row['position']) ?? 0,
+        minBet: parseJsonInt(row['min_bet']) ?? 0,
+        maxBet: parseJsonInt(row['max_bet']) ?? 0,
         resultCount: roundResults.length,
         results: List.unmodifiable(roundResults),
         status: status,
@@ -1106,10 +1110,4 @@ String _statusLabel(String? status, int seconds) {
   };
   if (status == 'betting' && seconds > 0) return '$label $seconds';
   return label;
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
 }

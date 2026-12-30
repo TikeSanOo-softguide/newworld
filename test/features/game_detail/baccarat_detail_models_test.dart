@@ -11,7 +11,7 @@ void main() {
       'min_bet': 100,
       'max_bet': 50000,
       'single_camera_flg': 1,
-      'session': {'id': 8},
+      'session': {'id': 8, 'session_no': 24933},
       'last_round': {'id': 12, 'status': 'betting'},
       'game': {'name': '百家乐', 'type': 'BACCARAT'},
       'results': [
@@ -22,9 +22,32 @@ void main() {
     expect(desk.id, 4);
     expect(desk.gameId, 2);
     expect(desk.sessionId, 8);
+    expect(desk.sessionNo, 24933);
     expect(desk.lastRoundId, 12);
     expect(desk.singleCamera, isTrue);
+    expect(desk.deskType, isEmpty);
     expect(desk.results.single.key, 'banker');
+    expect(desk.gameType, 'BACCARAT');
+  });
+
+  test('parses a Longhu desk without treating it as Baccarat', () {
+    final desk = BaccaratDeskDetail.fromJson({
+      'id': 6,
+      'game_id': 9,
+      'name': 'A1',
+      'min_bet': 20,
+      'max_bet': 10000,
+      'session': {'id': 3},
+      'last_round': {'id': 8, 'round_no': 85},
+      'game': {'name': '龙虎', 'type': 'LONGHU'},
+      'results': [
+        {'round_id': 4, 'key': 'dragon'},
+      ],
+    });
+
+    expect(desk.gameType, 'LONGHU');
+    expect(desk.gameName, '龙虎');
+    expect(desk.results.single.key, 'dragon');
   });
 
   test('parses actual result ids and ratios from the backend', () {
@@ -168,5 +191,164 @@ void main() {
       ),
       isNull,
     );
+    final htmlPage = BaccaratCameraFeed.fromJson({
+      'id': 7,
+      'desk_id': 7,
+      'url': 'https://camera.example.test/live/desk.html',
+    });
+    final whep = BaccaratCameraFeed.fromJson({
+      'id': 8,
+      'desk_id': 7,
+      'url': 'https://stream.example.test/camera/main/whep',
+    });
+    expect(
+      proxyHlsCameraUri(
+        apiBaseUrl: 'https://api.example.test/api',
+        camera: htmlPage,
+      ),
+      isNull,
+    );
+    expect(
+      proxyHlsCameraUri(
+        apiBaseUrl: 'https://api.example.test/api',
+        camera: whep,
+      ),
+      isNull,
+    );
+  });
+
+  test('routes each configured camera protocol to its own player', () {
+    const api = 'https://api.example.test/api';
+    CameraPlayback resolve(String url) {
+      return resolveCameraPlayback(
+        apiBaseUrl: api,
+        camera: BaccaratCameraFeed.fromJson({
+          'id': 1,
+          'desk_id': 1,
+          'url': url,
+        }),
+      );
+    }
+
+    final hls = resolve('https://camera.example.test/hls/live/index.m3u8');
+    expect(hls.kind, CameraPlaybackKind.hls);
+    expect(hls.uri.toString(), contains('/hls/live/index.m3u8'));
+
+    final whep = resolve(
+      'https://stream.example.test/eg-site-01/camera-112/main/whep',
+    );
+    expect(whep.kind, CameraPlaybackKind.whep);
+    expect(whep.vigilCamera, 'eg-site-01/camera-112');
+    expect(
+      proxyHlsCameraUri(
+        apiBaseUrl: api,
+        camera: BaccaratCameraFeed.fromJson({
+          'id': 8,
+          'desk_id': 1,
+          'url': 'https://stream.example.test/eg-site-01/camera-112/main/whep',
+        }),
+      ),
+      isNull,
+    );
+
+    final vigil = resolve('vigil://eg-site-01/camera-112');
+    expect(vigil.kind, CameraPlaybackKind.whep);
+    expect(vigil.vigilCamera, 'eg-site-01/camera-112');
+
+    final page = resolve('https://cctv.yarchang.net/live/desk.html');
+    expect(page.kind, CameraPlaybackKind.html);
+    expect(page.uri.toString(), 'https://cctv.yarchang.net/live/desk.html');
+    expect(
+      htmlPlaybackUri(page.uri!, audible: false).queryParameters['mute'],
+      '1',
+    );
+    expect(
+      htmlCameraAllowedOrigins,
+      contains('https://cctv.yarchang.net'),
+    );
+    expect(
+      resolve('https://cctv.yarchang.net/live/desk.htm').kind,
+      CameraPlaybackKind.html,
+    );
+
+    expect(
+      resolve('https://camera.example.test/live/desk.html').kind,
+      CameraPlaybackKind.none,
+    );
+    expect(
+      resolve('https://cctv.yarchang.net.evil.test/live/desk.html').kind,
+      CameraPlaybackKind.none,
+    );
+    expect(
+      resolve('http://cctv.yarchang.net/live/desk.html').kind,
+      CameraPlaybackKind.none,
+    );
+    expect(
+      resolve('https://user:pass@cctv.yarchang.net/live/desk.html').kind,
+      CameraPlaybackKind.none,
+    );
+    expect(
+      resolve('https://cctv.yarchang.net/live/desk').kind,
+      CameraPlaybackKind.none,
+    );
+    expect(
+      resolve('https://stream.example.test/camera/main/whep').kind,
+      CameraPlaybackKind.none,
+    );
+    expect(
+      resolve('rtsp://camera.example.test/stream').kind,
+      CameraPlaybackKind.none,
+    );
+  });
+
+  test('classifies confirm_bets responses by the server message', () {
+    BaccaratConfirmedBets parse(Map<String, dynamic> response) {
+      return BaccaratConfirmedBets.fromApi(response);
+    }
+
+    final settledEmpty = parse({
+      'success': true,
+      'message': '牌局已结束|||Round finished',
+      'data': {'confirmedBets': {}, 'totalBetAmount': 0},
+    });
+    final settledWithBets = parse({
+      'success': true,
+      'message': 'Round finished',
+      'data': {
+        'confirmedBets': {
+          'player': {'result_id': 1, 'amount': 100, 'image': ''},
+        },
+        'totalBetAmount': 100,
+      },
+    });
+    final liveBets = parse({
+      'success': true,
+      'message': '已确认注单获取成功|||Confirmed bets fetched successfully',
+      'data': {
+        'confirmedBets': {
+          'tiger': {'result_id': 13, 'amount': 200, 'image': ''},
+        },
+        'totalBetAmount': 200,
+      },
+    });
+    final noBet = parse({
+      'success': true,
+      'message': '没有找到注单|||No bet found',
+      'data': {},
+    });
+    final bareEmpty = parse({
+      'success': true,
+      'data': {'confirmedBets': {}, 'totalBetAmount': 0},
+    });
+    final malformed = parse({'success': true, 'data': null});
+
+    expect(confirmedBetsReflectSettlement(settledEmpty), isTrue);
+    expect(confirmedBetsReflectSettlement(settledWithBets), isTrue);
+    expect(confirmedBetsReflectSettlement(liveBets), isFalse);
+    expect(confirmedBetsReflectSettlement(noBet), isFalse);
+    expect(confirmedBetsReflectSettlement(bareEmpty), isFalse);
+    expect(confirmedBetsReflectSettlement(malformed), isFalse);
+    expect(malformed.byResultKey, isEmpty);
+    expect(noBet.serverMessage, '没有找到注单|||No bet found');
   });
 }

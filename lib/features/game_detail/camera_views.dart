@@ -1,3 +1,4 @@
+import '../../core/network/json_numbers.dart';
 import 'baccarat_detail_models.dart';
 
 /// A camera choice on the game-detail video. `fullscreen` keeps the current feed.
@@ -52,7 +53,7 @@ BaccaratCameraFeed? cameraForDeskView({
   BaccaratCameraFeed? match;
   for (final camera in cameras) {
     final rawDesk = camera['desk_id'];
-    final cameraDesk = rawDesk == null ? null : _asInt(rawDesk);
+    final cameraDesk = rawDesk == null ? null : parseJsonInt(rawDesk);
     final unassigned = rawDesk == null;
     if (desk == null) {
       if (!unassigned) continue;
@@ -71,10 +72,4 @@ BaccaratCameraFeed? cameraForDeskView({
     if (match == null || feed.cameraId < match.cameraId) match = feed;
   }
   return match;
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
 }

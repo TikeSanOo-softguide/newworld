@@ -1,3 +1,5 @@
+import '../../../core/network/json_numbers.dart';
+
 /// Card and account events already emitted by the backend.
 ///
 /// Baccarat `dealCard` is `{cards:{player:{p1,p2,p3}, banker:{b1,b2,b3}}}`.
@@ -83,10 +85,12 @@ class MemberBalanceChange {
 
   factory MemberBalanceChange.fromPayload(Object? payload) {
     if (payload is! Map) {
-      throw const FormatException('member_balance:change payload must be an object');
+      throw const FormatException(
+        'member_balance:change payload must be an object',
+      );
     }
-    final userId = _asInt(payload['userId']);
-    final balance = _asNum(payload['balance']);
+    final userId = parseJsonInt(payload['userId']);
+    final balance = parseJsonNum(payload['balance']);
     if (userId == null || balance == null) {
       throw const FormatException(
         'member_balance:change payload is missing userId or balance',
@@ -111,7 +115,7 @@ class MemberForceLogout {
 
   factory MemberForceLogout.fromPayload(Object? payload) {
     if (payload is Map) {
-      final userId = _asInt(payload['userId']);
+      final userId = parseJsonInt(payload['userId']);
       if (userId == null) {
         throw const FormatException(
           'online_player:force_logout payload is missing userId',
@@ -121,10 +125,10 @@ class MemberForceLogout {
         userId: userId,
         reason: payload['reason']?.toString(),
         supersededIp: payload['supersededIp']?.toString(),
-        tokenVersion: _asInt(payload['tokenVersion']),
+        tokenVersion: parseJsonInt(payload['tokenVersion']),
       );
     }
-    final userId = _asInt(payload);
+    final userId = parseJsonInt(payload);
     if (userId == null) {
       throw const FormatException(
         'online_player:force_logout payload is missing userId',
@@ -139,15 +143,4 @@ String? _cardCode(Object? value) {
   final text = value.toString().trim();
   if (text.isEmpty) return null;
   return text;
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
-}
-
-num? _asNum(Object? value) {
-  if (value is num) return value;
-  return num.tryParse(value?.toString() ?? '');
 }

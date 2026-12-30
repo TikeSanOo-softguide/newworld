@@ -1,3 +1,5 @@
+import '../../../core/network/json_numbers.dart';
+
 class LobbyRoundResult {
   const LobbyRoundResult({
     required this.deskId,
@@ -20,7 +22,7 @@ class LobbyRoundResult {
     if (value is! Map) {
       throw const FormatException('Round result must be an object');
     }
-    final roundId = _asInt(value['round_id']);
+    final roundId = parseJsonInt(value['round_id']);
     final key = value['key']?.toString().trim() ?? '';
     if (roundId == null || roundId <= 0 || key.isEmpty) {
       throw const FormatException('Round result is missing round_id or key');
@@ -29,7 +31,7 @@ class LobbyRoundResult {
       deskId: deskId,
       roundId: roundId,
       key: key,
-      roundNo: _asInt(value['round_no']),
+      roundNo: parseJsonInt(value['round_no']),
     );
   }
 
@@ -37,7 +39,7 @@ class LobbyRoundResult {
     if (value is! Map) {
       throw const FormatException('Socket result must be an object');
     }
-    final roundId = _asInt(value['round_id']);
+    final roundId = parseJsonInt(value['round_id']);
     final result = value['result']?.toString().trim() ?? '';
     if (roundId == null || roundId <= 0 || result.isEmpty) {
       throw const FormatException(
@@ -77,16 +79,10 @@ Map<int, num> _netAmounts(Object? value) {
   final amounts = <int, num>{};
   for (final row in value) {
     if (row is! Map) continue;
-    final userId = _asInt(row['user_id']);
+    final userId = parseJsonInt(row['user_id']);
     final net = row['net_amount'];
     if (userId == null || net is! num) continue;
     amounts[userId] = net;
   }
   return Map.unmodifiable(amounts);
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
 }

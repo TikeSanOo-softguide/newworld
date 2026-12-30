@@ -1,3 +1,5 @@
+import '../../../core/network/json_numbers.dart';
+
 class BettingReportPagination {
   const BettingReportPagination({
     required this.total,
@@ -19,10 +21,10 @@ class BettingReportPagination {
         ? Map<String, dynamic>.from(value)
         : const <String, dynamic>{};
     return BettingReportPagination(
-      total: _asInt(map['total']) ?? 0,
-      page: _asInt(map['page']) ?? fallbackPage,
-      limit: _asInt(map['limit']) ?? 20,
-      totalPages: _asInt(map['totalPages']) ?? 0,
+      total: parseJsonInt(map['total']) ?? 0,
+      page: parseJsonInt(map['page']) ?? fallbackPage,
+      limit: parseJsonInt(map['limit']) ?? 20,
+      totalPages: parseJsonInt(map['totalPages']) ?? 0,
     );
   }
 }
@@ -38,8 +40,8 @@ class BettingReportSummary {
         ? Map<String, dynamic>.from(value)
         : const <String, dynamic>{};
     return BettingReportSummary(
-      totalWinLoss: _asNum(map['total_win_loss_amount']) ?? 0,
-      totalCommission: _asNum(map['total_commission']) ?? 0,
+      totalWinLoss: parseJsonNum(map['total_win_loss_amount']) ?? 0,
+      totalCommission: parseJsonNum(map['total_commission']) ?? 0,
     );
   }
 }
@@ -80,7 +82,7 @@ class BettingReportRow {
     final map = Map<String, dynamic>.from(value);
     final rawKind = map['row_kind']?.toString().trim();
     return BettingReportRow(
-      id: _asInt(map['id']),
+      id: parseJsonInt(map['id']),
       rowKind: rawKind == 'wallet' ? 'wallet' : 'bet',
       bettingTime:
           map['betting_time']?.toString() ??
@@ -88,13 +90,13 @@ class BettingReportRow {
           map['payment_time']?.toString() ??
           '',
       deskName: map['desk_name']?.toString() ?? '',
-      bettingAmount: _asNum(map['betting_amount']) ?? 0,
-      validAmount: _asNum(map['valid_amount']) ?? 0,
+      bettingAmount: parseJsonNum(map['betting_amount']) ?? 0,
+      validAmount: parseJsonNum(map['valid_amount']) ?? 0,
       betName: map['bet_name']?.toString() ?? '',
       actualRoundResults: map['actual_round_results']?.toString() ?? '',
-      winLossAmount: _asNum(map['win_loss_amount']) ?? 0,
+      winLossAmount: parseJsonNum(map['win_loss_amount']) ?? 0,
       winLossResult: _asBool(map['win_loss_result']),
-      remainingAmount: _asNum(map['remaining_amount']) ?? 0,
+      remainingAmount: parseJsonNum(map['remaining_amount']) ?? 0,
     );
   }
 }
@@ -141,7 +143,7 @@ class BettingLedgerResponse {
         fallbackPage: fallbackPage,
       ),
       commissionEnabled: _asBool(map['commission_flg']),
-      unsettledCommission: _asNum(map['unsettled_commission']) ?? 0,
+      unsettledCommission: parseJsonNum(map['unsettled_commission']) ?? 0,
     );
   }
 }
@@ -165,23 +167,12 @@ class CommissionSettleResponse {
         ? Map<String, dynamic>.from(data)
         : const <String, dynamic>{};
     return CommissionSettleResponse(
-      amount: _asNum(map['amount']) ?? 0,
-      balance: _asNum(map['balance']) ?? 0,
+      amount: parseJsonNum(map['amount']) ?? 0,
+      balance: parseJsonNum(map['balance']) ?? 0,
       periodFrom: map['period_from']?.toString() ?? '',
       periodTo: map['period_to']?.toString() ?? '',
     );
   }
-}
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
-}
-
-num? _asNum(Object? value) {
-  if (value is num) return value;
-  return num.tryParse(value?.toString() ?? '');
 }
 
 bool _asBool(Object? value) => value == true || value == 1 || value == '1';

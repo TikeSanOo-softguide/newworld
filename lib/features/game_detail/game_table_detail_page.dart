@@ -6,17 +6,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/config/app_config.dart';
 import '../../core/network/api_client.dart';
+import '../../core/network/json_numbers.dart';
 import '../../core/network/network_connectivity.dart';
-import '../../core/network/network_status_layer.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/local_storage.dart';
 import '../../core/storage/secure_storage.dart';
 import '../auth/auth_service.dart';
 import '../auth/authenticated_session_host.dart';
+import '../auth/network_offline_overlays.dart';
 import '../lobby/desk_name.dart';
 import '../lobby/lobby_repository.dart';
 import '../lobby/models/lobby_round_result.dart';
@@ -27,9 +27,12 @@ import '../lobby/realtime/lobby_watch_set.dart';
 import '../lobby/realtime/monotonic_clock.dart';
 import 'desk_result_indicators.dart';
 import 'detail_status_notice.dart';
+import 'detail_desk_clock_book.dart';
 import 'detail_sync_buffer.dart';
 import 'detail_amount_format.dart';
 import '../auth/no_bet_auto_logout_watcher.dart';
+import 'detail_win_badge.dart';
+import 'detail_message_banner.dart';
 import 'round_badge.dart';
 import '../preload/lobby_preload.dart';
 import 'baccarat_detail_models.dart';
@@ -103,10 +106,10 @@ class GameTableDetailPage extends ConsumerStatefulWidget {
 
   @override
   ConsumerState<GameTableDetailPage> createState() =>
-      _GameTableDetailPageState();
+      GameTableDetailPageState();
 }
 
-class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
+class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     with WidgetsBindingObserver {
   GameTableProfile get _gameProfile {
     final type = _desk?.gameType;
@@ -148,9 +151,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   bool _tablePanelOpen = false;
   int? _switchingDeskId;
   String? _switchingLabel;
-  final Map<int, DeskCountdown> _deskCountdowns = {};
+  int? _switchGeneration;
+  final DetailDeskClockBook _clockBook = DetailDeskClockBook();
   final GlobalKey _cameraSurfaceKey = GlobalKey();
   bool _soundEnabled = true;
+  bool _voicePreferenceChosenByUser = false;
 
   /// Last decoded HLS/WHEP frame size (null until the player reports).
   Size? _videoSourceSize;
@@ -186,7 +191,6 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   late final DeskCountdownTicker _countdownTicker = DeskCountdownTicker(
     onTick: _tickCountdowns,
   );
-  final Map<int, int> _countdownRevisions = {};
   String? _error;
   String? _socketError;
   String? _betsError;
@@ -197,7 +201,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   StreamSubscription<LobbyDeskUpdate>? _deskUpdateSubscription;
   StreamSubscription<DeskCardSnapshot>? _cardSubscription;
   StreamSubscription<MemberBalanceChange>? _balanceSubscription;
-  DeskBettingClock _clock = const DeskBettingClock();
+  @visibleForTesting
+  DeskBettingClock get debugActivePolicy => _clockBook.activePolicy;
+
+  @visibleForTesting
+  DeskCountdown? debugDeskCountdown(int deskId) => _clockBook.countdown(deskId);
 
   /// Latest hand for this desk. Phase 4C draws it. This phase only stores it.
   // ignore: unused_field
@@ -234,9 +242,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _watchSet = ref.read(lobbyWatchSetProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
     _deskId = widget.deskId;
+    _restoreVoicePreference();
     _voices.bindDesk(_deskId);
     _voices.enabled = _soundEnabled;
-    unawaited(_loadVoicePreference());
     _api = ref.read(apiClientProvider);
     _lobby = ref.read(lobbyRepositoryProvider);
     _whep = MemberWhepPlayback(api: _api, memberToken: () => _token);
@@ -250,7 +258,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _deskUpdateSubscription = _socket.deskUpdates.listen(_onDeskUpdate);
     _cardSubscription = _socket.cardSnapshots.listen(_onCardSnapshot);
     _balanceSubscription = _socket.balanceChanges.listen(_onBalanceChange);
-    _awaitingNetworkRecoverySync = ref.read(networkConnectivityProvider).isOffline;
+    _awaitingNetworkRecoverySync = ref
+        .read(networkConnectivityProvider)
+        .isOffline;
     unawaited(_loadChipDenominations());
     unawaited(_loadDetail());
   }
@@ -309,6 +319,14 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     final requestedDeskId = switchToDeskId ?? _deskId;
     final switching = switchToDeskId != null && switchToDeskId != _deskId;
     final generation = _syncGate.begin();
+    if (switching) {
+      _switchGeneration = generation;
+    } else if (_switchGeneration != null) {
+      _switchGeneration = null;
+      _switchingDeskId = null;
+      _switchingLabel = null;
+      if (mounted) setState(() {});
+    }
     _settlementWait?.cancel();
     _syncBuffer.gating = true;
     var committed = false;
@@ -401,36 +419,27 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         unawaited(_voicePlayback.stop());
         _camera.restorePortraitForSuccessfulSwitch();
       }
-      _clock = _clock.applyHttp(
+      final clockNow = _monotonicClock.elapsed;
+      final countdown = _clockBook.applyActiveHttp(
+        deskId: requestedDeskId,
         status: status.status,
         remainingSeconds: status.remainingSeconds,
-      );
-      final clockNow = _monotonicClock.elapsed;
-      final previousCountdown = _deskCountdowns[requestedDeskId];
-      final countdown = DeskCountdown.synchronize(
-        previous: previousCountdown,
-        deskId: requestedDeskId,
-        status: _clock.status ?? status.status,
-        remainingSeconds: _clock.remainingSeconds,
-        synchronizedAt: clockNow,
+        now: clockNow,
         configuredDuration: desk.bettingSeconds,
         sessionId: desk.sessionId,
         roundId: desk.lastRoundId,
-        bettingStarted:
-            previousCountdown?.status != null &&
-            previousCountdown?.status != 'betting' &&
-            status.status == 'betting',
       );
-      _deskCountdowns[requestedDeskId] = countdown;
-      _countdownRevisions[requestedDeskId] =
-          (_countdownRevisions[requestedDeskId] ?? 0) + 1;
       final phrase = _phrases.onHttp(
-        status: _clock.status ?? status.status,
-        seconds: _clock.remainingSeconds,
+        status: _clockBook.activePolicy.status ?? status.status,
+        seconds: _clockBook.activePolicy.remainingSeconds,
         roundId: desk.lastRoundId,
       );
-      _blockBettingRestart = blocksBufferedBettingRestart(_clock.status);
-      final countdownOpen = _clock.isBetting && _clock.remainingSeconds > 0;
+      _blockBettingRestart = blocksBufferedBettingRestart(
+        _clockBook.activePolicy.status,
+      );
+      final countdownOpen =
+          _clockBook.activePolicy.isBetting &&
+          _clockBook.activePolicy.remainingSeconds > 0;
       final showHand = !switching && keepCards && !countdownOpen;
       if (!keepCards || switching) _socket.dropCardSnapshot(_deskId);
       setState(() {
@@ -449,6 +458,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           _videoFullscreen = false;
           _switchingDeskId = null;
           _switchingLabel = null;
+          _switchGeneration = null;
         }
         _token = token;
         _csrfToken = csrfToken;
@@ -456,7 +466,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         _desk = desk;
         _options = options;
         _roundStatus = BaccaratRoundStatus(
-          status: _clock.status ?? status.status,
+          status: _clockBook.activePolicy.status ?? status.status,
           remainingSeconds: countdown.remainingAt(clockNow),
         );
         if (!showHand) _cardSnapshot = null;
@@ -486,8 +496,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _syncCountdownTicker();
       if (phrase != null) _armStatusPhrase();
       _announceLoadedClock(
-        status: _clock.status ?? status.status,
-        seconds: _clock.remainingSeconds,
+        status: _clockBook.activePolicy.status ?? status.status,
+        seconds: _clockBook.activePolicy.remainingSeconds,
         roundId: desk.lastRoundId,
       );
       releaseLoadProfileRead();
@@ -537,11 +547,14 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       }
       if (_syncGate.isCurrent(generation)) {
         if (!committed && mounted) {
-          _blockBettingRestart = blocksBufferedBettingRestart(_clock.status);
-          if (switching) {
+          _blockBettingRestart = blocksBufferedBettingRestart(
+            _clockBook.activePolicy.status,
+          );
+          if (switching && _switchGeneration == generation) {
             setState(() {
               _switchingDeskId = null;
               _switchingLabel = null;
+              _switchGeneration = null;
             });
           }
           _drainBuffered(
@@ -704,7 +717,8 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   String _crossDeskLabel(int deskId) {
     final snapshot = ref.read(lobbyPreloadProvider);
     for (final desk in snapshot.desks) {
-      if (_asInt(desk['id']) == deskId) return formatCrossDeskDeskLabel(desk);
+      if (parseJsonInt(desk['id']) == deskId)
+        return formatCrossDeskDeskLabel(desk);
     }
     final open = _desk;
     if (open != null && open.id == deskId) {
@@ -1192,13 +1206,13 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     }
     if (_holdLiveEvents) {
       if (update is LobbyDeskTimerUpdate) {
-        _syncBuffer.addTimer(update.remainingSeconds);
+        _syncBuffer.addTimer(update.deskId, update.remainingSeconds);
       } else if (update is LobbyDeskStatusUpdate) {
-        _syncBuffer.addStatus(update.status);
+        _syncBuffer.addStatus(update.deskId, update.status);
       } else if (update is LobbyDeskPoolTotalsUpdate) {
         _syncBuffer.addPool(update);
       } else if (update is LobbyDeskSessionFinished) {
-        _syncBuffer.addShoeFinished();
+        _syncBuffer.addShoeFinished(update.deskId);
       }
       return;
     }
@@ -1211,37 +1225,31 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   }) {
     if (update is LobbyDeskTimerUpdate) {
       final countdownStarting =
-          _deskCountdowns[_deskId]?.awaitingRoundTimer == true &&
+          _clockBook.countdown(_deskId)?.awaitingRoundTimer == true &&
           update.remainingSeconds > 0;
-      final next = _clock.applyTimer(
-        update.remainingSeconds,
-        allowIncrease: allowTimerIncrease,
-      );
-      if (next == null) return;
+      final previousPolicyRemaining = _clockBook.activePolicy.remainingSeconds;
       final clockNow = _monotonicClock.elapsed;
-      final countdown = DeskCountdown.synchronize(
-        previous: _deskCountdowns[_deskId],
+      final next = _clockBook.applyActiveTimer(
         deskId: _deskId,
-        status: next.status ?? 'betting',
-        remainingSeconds: next.remainingSeconds,
-        synchronizedAt: clockNow,
+        remainingSeconds: update.remainingSeconds,
+        allowIncrease: allowTimerIncrease,
+        now: clockNow,
         configuredDuration: _desk?.bettingSeconds ?? 0,
         sessionId: _desk?.sessionId,
         roundId: _desk?.lastRoundId,
       );
+      if (next == null) return;
+      final countdown = _clockBook.countdown(_deskId)!;
       final displayedSeconds = countdown.remainingAt(clockNow);
       final reachedZero = displayedSeconds == 0;
-      final predictionExpired = reachedZero && _clock.remainingSeconds > 0;
+      final predictionExpired = reachedZero && previousPolicyRemaining > 0;
       final timerPhrase = _phrases.onTimer(
         status: next.status ?? 'betting',
         seconds: displayedSeconds,
       );
       if (reachedZero) _statusPhraseTimer?.cancel();
-      _deskCountdowns[_deskId] = countdown;
-      _countdownRevisions[_deskId] = (_countdownRevisions[_deskId] ?? 0) + 1;
       _awaitingNetworkRecoverySync = false;
       setState(() {
-        _clock = next;
         _roundStatus = BaccaratRoundStatus(
           status: next.status ?? 'betting',
           remainingSeconds: displayedSeconds,
@@ -1266,31 +1274,29 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         ),
       );
     } else if (update is LobbyDeskStatusUpdate) {
-      final previousStatus = _clock.status ?? _roundStatus?.status;
+      final previousStatus =
+          _clockBook.activePolicy.status ?? _roundStatus?.status;
       final statusChanged = previousStatus != update.status;
-      final awaitingCountdown = _clock.isBetting && _clock.acceptNextTimer;
-      final next = _clock.applyStatus(update.status);
+      final awaitingCountdown =
+          _clockBook.activePolicy.isBetting &&
+          _clockBook.activePolicy.acceptNextTimer;
       final phrase = _phrases.onStatus(
         update.status,
         awaitingCountdown: awaitingCountdown,
       );
       final clockNow = _monotonicClock.elapsed;
-      final countdown = DeskCountdown.synchronize(
-        previous: _deskCountdowns[_deskId],
+      final next = _clockBook.applyActiveStatus(
         deskId: _deskId,
-        status: next.status ?? update.status,
-        remainingSeconds: next.remainingSeconds,
-        synchronizedAt: clockNow,
+        status: update.status,
+        bettingStarted: update.status == 'betting' && statusChanged,
+        now: clockNow,
         configuredDuration: _desk?.bettingSeconds ?? 0,
         sessionId: _desk?.sessionId,
         roundId: _desk?.lastRoundId,
-        bettingStarted: update.status == 'betting' && statusChanged,
       );
-      _deskCountdowns[_deskId] = countdown;
-      _countdownRevisions[_deskId] = (_countdownRevisions[_deskId] ?? 0) + 1;
+      final countdown = _clockBook.countdown(_deskId)!;
       _awaitingNetworkRecoverySync = false;
       setState(() {
-        _clock = next;
         _roundStatus = BaccaratRoundStatus(
           status: next.status ?? update.status,
           remainingSeconds: countdown.remainingAt(clockNow),
@@ -1319,6 +1325,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       if (phrase != null) _armStatusPhrase();
       _playVoice(_voices.onStatus(next.status ?? update.status));
     } else if (update is LobbyDeskPoolTotalsUpdate) {
+      if (update.deskId != _deskId) return;
       final newerRound = _stagedRoundIsOlderThan(update.roundId);
       final sameOpenRound = _desk?.lastRoundId == update.roundId;
       if (newerRound && _desk?.lastRoundId != update.roundId) {
@@ -1413,23 +1420,40 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           _applyBalance(change.balance, stage: 'socket');
         case SyncEventKind.timer:
           final seconds = event.seconds;
-          if (seconds == null) return;
-          _applyDeskUpdate(
-            LobbyDeskTimerUpdate(deskId: _deskId, remainingSeconds: seconds),
-            allowTimerIncrease: false,
+          final deskId = event.deskId;
+          if (seconds == null || deskId == null) return;
+          final timer = LobbyDeskTimerUpdate(
+            deskId: deskId,
+            remainingSeconds: seconds,
           );
+          if (deskId == _deskId) {
+            _applyDeskUpdate(timer, allowTimerIncrease: false);
+          } else {
+            _rememberPanelClock(timer);
+            if (_tablePanelOpen && mounted) setState(() {});
+          }
         case SyncEventKind.status:
           final status = event.status;
-          if (status == null) return;
-          if (status == 'betting' && _blockBettingRestart) return;
-          _applyDeskUpdate(
-            LobbyDeskStatusUpdate(deskId: _deskId, status: status),
+          final deskId = event.deskId;
+          if (status == null || deskId == null) return;
+          final statusUpdate = LobbyDeskStatusUpdate(
+            deskId: deskId,
+            status: status,
           );
+          if (deskId != _deskId) {
+            _rememberPanelClock(statusUpdate);
+            if (_tablePanelOpen && mounted) setState(() {});
+            return;
+          }
+          if (status == 'betting' && _blockBettingRestart) return;
+          _applyDeskUpdate(statusUpdate);
         case SyncEventKind.pool:
           final pool = event.pool;
-          if (pool != null) _applyDeskUpdate(pool);
+          if (pool != null && pool.deskId == _deskId) {
+            _applyDeskUpdate(pool);
+          }
         case SyncEventKind.shoe:
-          _shoeReload = true;
+          if (event.deskId == _deskId) _shoeReload = true;
       }
     });
   }
@@ -1501,9 +1525,9 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     if (deskId == _deskId) return _desk?.lastRoundId;
     final snapshot = ref.read(lobbyPreloadProvider);
     for (final desk in snapshot.desks) {
-      if (_asInt(desk['id']) != deskId) continue;
+      if (parseJsonInt(desk['id']) != deskId) continue;
       final round = desk['last_round'];
-      if (round is Map) return _asInt(round['id']);
+      if (round is Map) return parseJsonInt(round['id']);
     }
     return null;
   }
@@ -1544,6 +1568,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
         _loading = false;
         _switchingDeskId = null;
         _switchingLabel = null;
+        _switchGeneration = null;
       });
       return;
     }
@@ -1577,6 +1602,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       _error = message;
       _switchingDeskId = null;
       _switchingLabel = null;
+      _switchGeneration = null;
     });
   }
 
@@ -1599,7 +1625,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   List<LobbyRoundResult> _resultsForDesk(List<Map<String, dynamic>> desks) {
     final row = desks
-        .where((desk) => _asInt(desk['id']) == _deskId)
+        .where((desk) => parseJsonInt(desk['id']) == _deskId)
         .firstOrNull;
     final rawResults = row?['results'];
     if (rawResults is List) {
@@ -1617,23 +1643,23 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   List<Map<String, dynamic>> _availableGameTableDesks(LobbySnapshot snapshot) {
     final gamesById = {
       for (final game in snapshot.games)
-        if (_asInt(game['id']) != null)
-          _asInt(game['id'])!: game['type']?.toString().toUpperCase(),
+        if (parseJsonInt(game['id']) != null)
+          parseJsonInt(game['id'])!: game['type']?.toString().toUpperCase(),
     };
     return snapshot.desks
         .where((desk) {
           final game = desk['game'];
           final type = game is Map
               ? game['type']?.toString().toUpperCase()
-              : gamesById[_asInt(desk['game_id'])];
+              : gamesById[parseJsonInt(desk['game_id'])];
           return (type == 'BACCARAT' || type == 'LONGHU') &&
-              _asInt(desk['id']) != null;
+              parseJsonInt(desk['id']) != null;
         })
         .toList(growable: false);
   }
 
   void _rememberPanelClock(LobbyDeskUpdate update) {
-    final previous = _deskCountdowns[update.deskId];
+    final previous = _clockBook.countdown(update.deskId);
     final desk = _preloadedDesk(update.deskId);
     final session = desk?['session'];
     final round = desk?['last_round'];
@@ -1655,34 +1681,31 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     } else {
       return;
     }
-    _deskCountdowns[update.deskId] = DeskCountdown.synchronize(
-      previous: previous,
+    _clockBook.synchronizeDesk(
       deskId: update.deskId,
       status: status,
       remainingSeconds: seconds,
-      synchronizedAt: now,
+      now: now,
       configuredDuration: update.deskId == _deskId
           ? _desk?.bettingSeconds ?? 0
-          : _asInt(desk?['online_betting_count_down']) ?? 0,
+          : parseJsonInt(desk?['online_betting_count_down']) ?? 0,
       sessionId: update.deskId == _deskId
           ? _desk?.sessionId
           : session is Map
-          ? _asInt(session['id'])
+          ? parseJsonInt(session['id'])
           : null,
       roundId: update.deskId == _deskId
           ? _desk?.lastRoundId
           : round is Map
-          ? _asInt(round['id'])
+          ? parseJsonInt(round['id'])
           : null,
       bettingStarted: bettingStarted,
     );
-    _countdownRevisions[update.deskId] =
-        (_countdownRevisions[update.deskId] ?? 0) + 1;
     _syncCountdownTicker();
   }
 
   DeskListClock? _clockForDesk(int id) {
-    final clock = _deskCountdowns[id];
+    final clock = _clockBook.countdown(id);
     if (clock == null) return null;
     return DeskListClock(
       status: clock.status,
@@ -1700,7 +1723,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   Map<String, dynamic>? _preloadedDesk(int deskId) {
     for (final desk in ref.read(lobbyPreloadProvider).desks) {
-      if (_asInt(desk['id']) == deskId) return desk;
+      if (parseJsonInt(desk['id']) == deskId) return desk;
     }
     return null;
   }
@@ -1712,16 +1735,16 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     var failed = false;
     await Future.wait(
       desks.map((desk) async {
-        final id = _asInt(desk['id']);
+        final id = parseJsonInt(desk['id']);
         if (id == null ||
             id == _deskId ||
-            (!refreshAll && _deskCountdowns.containsKey(id))) {
+            (!refreshAll && _clockBook.hasCountdown(id))) {
           return;
         }
-        final revision = _countdownRevisions[id] ?? 0;
+        final revision = _clockBook.revision(id);
         try {
           final response = await _lobby.lastRoundStatus(id, token);
-          if (!mounted || (_countdownRevisions[id] ?? 0) != revision) return;
+          if (!mounted || !_clockBook.revisionUnchanged(id, revision)) return;
           final data = response['data'];
           if (data is! Map) {
             throw const FormatException('桌台状态响应缺少 data');
@@ -1729,26 +1752,24 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
           final lastRound = data['lastRound'];
           final session = desk['session'];
           final rowRound = desk['last_round'];
-          final previous = _deskCountdowns[id];
-          final next = DeskCountdown.synchronize(
-            previous: previous,
+          final previous = _clockBook.countdown(id);
+          _clockBook.synchronizeDesk(
             deskId: id,
             status: lastRound is Map ? lastRound['status']?.toString() : null,
-            remainingSeconds: _asInt(data['remaining_seconds']) ?? 0,
-            synchronizedAt: _monotonicClock.elapsed,
-            configuredDuration: _asInt(desk['online_betting_count_down']) ?? 0,
-            sessionId: session is Map ? _asInt(session['id']) : null,
+            remainingSeconds: parseJsonInt(data['remaining_seconds']) ?? 0,
+            now: _monotonicClock.elapsed,
+            configuredDuration:
+                parseJsonInt(desk['online_betting_count_down']) ?? 0,
+            sessionId: session is Map ? parseJsonInt(session['id']) : null,
             roundId:
-                (lastRound is Map ? _asInt(lastRound['id']) : null) ??
-                (rowRound is Map ? _asInt(rowRound['id']) : null),
+                (lastRound is Map ? parseJsonInt(lastRound['id']) : null) ??
+                (rowRound is Map ? parseJsonInt(rowRound['id']) : null),
             bettingStarted:
                 previous?.status != null &&
                 previous?.status != 'betting' &&
                 lastRound is Map &&
                 lastRound['status'] == 'betting',
           );
-          _deskCountdowns[id] = next;
-          _countdownRevisions[id] = revision + 1;
         } catch (error) {
           failed = true;
           debugPrint('[GameTableDetail] desk $id timer resync failed: $error');
@@ -1774,17 +1795,10 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       return;
     }
     final now = _monotonicClock.elapsed;
-    final current = _deskCountdowns[_deskId];
-    final currentHasCountdown =
-        current != null &&
-        current.status == 'betting' &&
-        current.synchronizedRemaining > 0;
+    final current = _clockBook.countdown(_deskId);
+    final currentHasCountdown = _clockBook.hasBettingCountdown(_deskId);
     final panelHasCountdown =
-        _tablePanelOpen &&
-        _deskCountdowns.values.any(
-          (clock) =>
-              clock.status == 'betting' && clock.synchronizedRemaining > 0,
-        );
+        _tablePanelOpen && _clockBook.anyDeskHasBettingCountdown();
     final hasCountdown = currentHasCountdown || panelHasCountdown;
     if (!hasCountdown) {
       _syncCountdownTicker();
@@ -1815,10 +1829,12 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     final offline = ref.read(networkConnectivityProvider).isOffline;
     final now = _monotonicClock.elapsed;
     final active =
-        _deskCountdowns[_deskId]?.isActiveAt(now) == true ||
-        (_tablePanelOpen &&
-            _deskCountdowns.values.any((clock) => clock.isActiveAt(now)));
-    if (_countdownsPaused || _awaitingNetworkRecoverySync || offline || !active) {
+        _clockBook.isDeskActiveAt(_deskId, now) ||
+        (_tablePanelOpen && _clockBook.anyDeskActiveAt(now));
+    if (_countdownsPaused ||
+        _awaitingNetworkRecoverySync ||
+        offline ||
+        !active) {
       _countdownTicker.stop();
     } else {
       _countdownTicker.start();
@@ -1837,7 +1853,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   Future<void> _selectDesk(Map<String, dynamic> desk) async {
     final choice = decideDeskSwitch(
-      selectedId: _asInt(desk['id']),
+      selectedId: parseJsonInt(desk['id']),
       currentId: _deskId,
       switching: _switchingDeskId != null,
     );
@@ -1846,7 +1862,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       setState(() => _tablePanelOpen = false);
       return;
     }
-    final id = _asInt(desk['id'])!;
+    final id = parseJsonInt(desk['id'])!;
     setState(() {
       _tablePanelOpen = false;
       _limitsOpen = false;
@@ -2526,7 +2542,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       status: status?.status ?? 'active',
       remainingSeconds: status?.remainingSeconds ?? 0,
       countdownSeconds:
-          _deskCountdowns[_deskId]?.initialBettingDuration ??
+          _clockBook.countdown(_deskId)?.initialBettingDuration ??
           desk.bettingSeconds,
       ticker: snapshot.setting('web_bet_announcement'),
       limitsOpen: _limitsOpen,
@@ -2579,38 +2595,44 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     final statusBanners = offline
         ? const <Widget>[]
         : <Widget>[
-      if (_error != null)
-        _MessageBanner(message: _error!, onRetry: () => _loadDetail()),
-      if (_socketError != null)
-        _MessageBanner(
-          message: '实时连接异常：$_socketError',
-          onRetry: () =>
-              _token == null ? _loadDetail() : _watchSet.requestSync(),
-        ),
-      if (_betsError != null)
-        _MessageBanner(
-          message: '当前投注状态读取失败：$_betsError',
-          onRetry: () => _token == null
-              ? _loadDetail()
-              : _loadOpenRoundAmounts(_token!, desk.lastRoundId),
-        ),
-      if (_poolError != null)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-          child: Text(
-            '台面投注汇总暂不可用：$_poolError',
-            style: const TextStyle(color: Color(0xFFFFB8A8), fontSize: 11),
-          ),
-        ),
-      if (_chipError != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(
-            _chipError!,
-            style: const TextStyle(color: Color(0xFFFFB8A8), fontSize: 11),
-          ),
-        ),
-    ];
+            if (_error != null)
+              DetailMessageBanner(message: _error!, onRetry: () => _loadDetail()),
+            if (_socketError != null)
+              DetailMessageBanner(
+                message: '实时连接异常：$_socketError',
+                onRetry: () =>
+                    _token == null ? _loadDetail() : _watchSet.requestSync(),
+              ),
+            if (_betsError != null)
+              DetailMessageBanner(
+                message: '当前投注状态读取失败：$_betsError',
+                onRetry: () => _token == null
+                    ? _loadDetail()
+                    : _loadOpenRoundAmounts(_token!, desk.lastRoundId),
+              ),
+            if (_poolError != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: Text(
+                  '台面投注汇总暂不可用：$_poolError',
+                  style: const TextStyle(
+                    color: Color(0xFFFFB8A8),
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+            if (_chipError != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  _chipError!,
+                  style: const TextStyle(
+                    color: Color(0xFFFFB8A8),
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+          ];
     final bettingPanel = Stack(
       children: [
         BaccaratBettingPanel(
@@ -2651,7 +2673,7 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
               : CrossDeskResultBar(content: _crossDesk.current!.content),
           resultOverlay: _roundPill == null
               ? null
-              : _WinBadge(pill: _roundPill!),
+              : DetailWinBadge(pill: _roundPill!),
           settlementMotion: _settlementMotion,
           settlementAmounts: _settlementAmounts,
           settlementFinished: _settlementFinished,
@@ -3006,13 +3028,11 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _playVoice(_voices.onTimer(status: status, seconds: seconds));
   }
 
-  Future<void> _loadVoicePreference() async {
+  void _restoreVoicePreference() {
     try {
-      final enabled = LocalStorage(await SharedPreferences.getInstance())
-          .gameVoiceEnabled;
-      if (!mounted) return;
-      _voices.enabled = enabled;
-      if (enabled != _soundEnabled) setState(() => _soundEnabled = enabled);
+      final enabled = ref.read(localStorageProvider).gameVoiceEnabled;
+      if (_voicePreferenceChosenByUser) return;
+      _soundEnabled = enabled;
     } catch (_) {
       // Tests have no preferences plugin. The speaker stays on.
     }
@@ -3020,17 +3040,23 @@ class _GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
 
   Future<void> _storeVoiceEnabled(bool enabled) async {
     try {
-      await LocalStorage(await SharedPreferences.getInstance())
-          .setGameVoiceEnabled(enabled);
+      await ref.read(localStorageProvider).setGameVoiceEnabled(enabled);
     } catch (_) {}
   }
 
   void _setVoiceEnabled(bool enabled) {
+    _voicePreferenceChosenByUser = true;
     setState(() => _soundEnabled = enabled);
     _voices.enabled = enabled;
     if (!enabled) unawaited(_voicePlayback.stop());
     unawaited(_storeVoiceEnabled(enabled));
   }
+
+  @visibleForTesting
+  bool get debugSoundEnabled => _soundEnabled;
+
+  @visibleForTesting
+  bool get debugVoiceAnnouncerEnabled => _voices.enabled;
 
   void _armStatusPhrase([Duration? hold]) {
     _statusPhraseTimer?.cancel();
@@ -3078,88 +3104,7 @@ class _StakeMemory {
   Map<int, num>? previous;
 }
 
-class _MessageBanner extends StatelessWidget {
-  const _MessageBanner({required this.message, required this.onRetry});
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF582E2A),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                message,
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ),
-            TextButton(onPressed: onRetry, child: const Text('重试')),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 const _emptyBets = BaccaratConfirmedBets(byResultKey: {}, totalAmount: 0);
-
-class _WinBadge extends StatelessWidget {
-  const _WinBadge({required this.pill});
-
-  final RoundResultPill pill;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      key: const ValueKey('current-desk-result-pill'),
-      decoration: BoxDecoration(
-        color: const Color(0xE6222222),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              pill.outcome,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: pill.outcomeInk,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                height: 1.1,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              pill.detail,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: roundResultDetailInk(
-                  detail: pill.detail,
-                  detailIsNote: pill.detailIsNote,
-                ),
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                height: 1.1,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 const _chipStripOrder = [1, 5, 10, 50, 100, 500, 1000, 5000, 10000, 50000];
 
@@ -3177,9 +3122,3 @@ String baccaratCoinImageForAmount(num amount, List<int> denominations) {
 }
 
 String _formatAmount(num amount) => formatDetailAmount(amount);
-
-int? _asInt(Object? value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
-}

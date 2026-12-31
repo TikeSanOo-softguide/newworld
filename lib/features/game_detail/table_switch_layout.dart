@@ -9,6 +9,8 @@ const tableSwitchVisibleCompleteTables = 4;
 /// Reference proportions from the 505-wide panel artboard.
 /// Desk header is taller than the old 40/505 so title + 庄/闲/和 match reference.
 const tableSwitchHeaderOverWidth = 52 / 505;
+const tableSwitchTabletHeaderOverWidth = 44 / 505;
+const tableSwitchTabletPanelWidthBreakpoint = 480.0;
 const tableSwitchBarOverWidth = 6 / 505;
 const tableSwitchRoadMarginOverWidth = 5 / 505;
 
@@ -110,7 +112,10 @@ TableSwitchListLayout tableSwitchListLayout({
   final naturalRoad = tableSwitchNaturalRoadmapHeight(panelWidth);
   var gap = tableSwitchGap(panelWidth);
   const boardInset = 0.0;
-  var headerHeight = math.max(1.0, panelWidth * tableSwitchHeaderOverWidth);
+  final headerOverWidth = panelWidth >= tableSwitchTabletPanelWidthBreakpoint
+      ? tableSwitchTabletHeaderOverWidth
+      : tableSwitchHeaderOverWidth;
+  var headerHeight = math.max(1.0, panelWidth * headerOverWidth);
   var barHeight = math.max(1.0, panelWidth * tableSwitchBarOverWidth);
 
   final viewport = math.max(0.0, listViewportHeight);

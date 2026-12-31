@@ -1168,6 +1168,8 @@ class _RoadCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fineCells = subcellGrid && road.grid.type == RoadmapType.secondBig;
+    final cockroachSubGrid =
+        subcellGrid && road.grid.type == RoadmapType.cockroach;
     final reserveTrailing =
         subcellGrid &&
         (road.grid.type == RoadmapType.cockroach ||
@@ -1194,7 +1196,9 @@ class _RoadCard extends StatelessWidget {
               markerScale: markerScale,
               ovalMarkers: true,
               subcellGrid: subcellGrid && !fineCells,
+              visibleSubColumns: cockroachSubGrid ? road.columns * 2 : null,
               reservedTrailingColumns: reserveTrailing ? 1 : 0,
+              ungriddedTrailingSubColumns: reserveTrailing ? 1 : 0,
               guessPulse: guessPulse,
             ),
             RoadmapTitleWatermark(

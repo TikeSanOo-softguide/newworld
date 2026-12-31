@@ -100,6 +100,24 @@ class DeskCountdown {
     bettingDuration: initialBettingDuration,
   );
 
+  /// Fractional remaining seconds from elapsed monotonic time.
+  ///
+  /// [remainingAt] stays integer-based. This reader is for continuous visuals.
+  double remainingFractionAt(Duration now) {
+    if (status != 'betting') return 0;
+    final elapsed = now - synchronizedAt;
+    final elapsedMs = elapsed.isNegative ? 0 : elapsed.inMilliseconds;
+    final remainingMs = synchronizedRemaining * 1000 - elapsedMs;
+    return math.max(0, remainingMs) / 1000.0;
+  }
+
+  double progressFractionAt(Duration now) {
+    if (initialBettingDuration <= 0) return 0;
+    return (remainingFractionAt(now) / initialBettingDuration)
+        .clamp(0.0, 1.0)
+        .toDouble();
+  }
+
   bool isActiveAt(Duration now) => status == 'betting' && remainingAt(now) > 0;
 
   factory DeskCountdown.synchronize({

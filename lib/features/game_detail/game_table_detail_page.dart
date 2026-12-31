@@ -187,6 +187,9 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
   bool _panelClocksNeedResync = false;
   bool _countdownsPaused = false;
   bool _awaitingNetworkRecoverySync = false;
+  final ValueNotifier<bool> _tableSwitchProgressMotion = ValueNotifier<bool>(
+    true,
+  );
   late final MonotonicClock _monotonicClock = ref.read(monotonicClockProvider);
   late final DeskCountdownTicker _countdownTicker = DeskCountdownTicker(
     onTick: _tickCountdowns,
@@ -261,6 +264,7 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _awaitingNetworkRecoverySync = ref
         .read(networkConnectivityProvider)
         .isOffline;
+    _syncTableSwitchProgressMotion();
     unawaited(_loadChipDenominations());
     unawaited(_loadDetail());
   }
@@ -270,6 +274,7 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     _camera.restorePortraitOnDispose();
     _statusPhraseTimer?.cancel();
     _countdownTicker.dispose();
+    _tableSwitchProgressMotion.dispose();
     _settlementMotionTimer?.cancel();
     _crossDesk.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -1711,6 +1716,7 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       status: clock.status,
       remainingSeconds: clock.remainingAt(_monotonicClock.elapsed),
       bettingSeconds: clock.initialBettingDuration,
+      progressFraction: clock.progressFractionAt(_monotonicClock.elapsed),
     );
   }
 
@@ -1839,16 +1845,27 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
     } else {
       _countdownTicker.start();
     }
+    _syncTableSwitchProgressMotion();
   }
 
   void _pauseCountdowns() {
     _countdownsPaused = true;
     _countdownTicker.stop();
+    _syncTableSwitchProgressMotion();
   }
 
   void _resumeCountdowns() {
     _countdownsPaused = false;
     _syncCountdownTicker();
+  }
+
+  void _syncTableSwitchProgressMotion() {
+    final offline = ref.read(networkConnectivityProvider).isOffline;
+    final running =
+        !_countdownsPaused && !_awaitingNetworkRecoverySync && !offline;
+    if (_tableSwitchProgressMotion.value != running) {
+      _tableSwitchProgressMotion.value = running;
+    }
   }
 
   Future<void> _selectDesk(Map<String, dynamic> desk) async {
@@ -2452,6 +2469,7 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
       if (next.isOffline) {
         _awaitingNetworkRecoverySync = true;
         _countdownTicker.stop();
+        _syncTableSwitchProgressMotion();
         _clearNetworkErrors(keepDeskNullError: true);
       } else if (next.isOnline && previous?.isOnline != true) {
         _clearNetworkErrors();
@@ -2878,6 +2896,7 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                       initialType: _gameProfile.gameType,
                       trial: _trial,
                       clockFor: _clockForDesk,
+                      progressMotion: _tableSwitchProgressMotion,
                       confirmedBetAmountByDesk: Map<int, num>.of(
                         _stakeBook.amounts,
                       ),
@@ -2899,12 +2918,29 @@ class GameTableDetailPageState extends ConsumerState<GameTableDetailPage>
                     120.0,
                     mediaSize.height - panelTop,
                   );
+                  final isTablet = detailIsTabletViewport(
+                    width: mediaSize.width,
+                    height: mediaSize.height,
+                  );
                   final edgeWidth = mediaSize.width * (64 / 600);
-                  final edgeHeight = math
-                      .min(panelHeight * 0.22, mediaSize.height * (176 / 960))
-                      .clamp(120.0, math.min(176.0, panelHeight * 0.30))
-                      .toDouble();
-                  final edgeTop = panelTop + (panelHeight - edgeHeight) * 0.38;
+                  final edgeHeight = isTablet
+                      ? math
+                            .min(
+                              panelHeight * 0.24,
+                              mediaSize.height * (190 / 960),
+                            )
+                            .clamp(140.0, panelHeight * 0.30)
+                            .toDouble()
+                      : math
+                            .min(
+                              panelHeight * 0.22,
+                              mediaSize.height * (176 / 960),
+                            )
+                            .clamp(120.0, math.min(176.0, panelHeight * 0.30))
+                            .toDouble();
+                  final edgeTop =
+                      panelTop +
+                      (panelHeight - edgeHeight) * (isTablet ? 0.50 : 0.38);
                   final edgeLeft = mediaSize.width * (94 / 600) - edgeWidth;
                   return Positioned(
                     top: edgeTop,

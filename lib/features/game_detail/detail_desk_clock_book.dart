@@ -27,6 +27,9 @@ class DetailDeskClockBook {
   double progressAt(int deskId, Duration now) =>
       _countdowns[deskId]?.progressAt(now) ?? 0;
 
+  double progressFractionAt(int deskId, Duration now) =>
+      _countdowns[deskId]?.progressFractionAt(now) ?? 0;
+
   bool isDeskActiveAt(int deskId, Duration now) =>
       _countdowns[deskId]?.isActiveAt(now) == true;
 

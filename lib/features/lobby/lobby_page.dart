@@ -71,6 +71,9 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   bool _socketWasLost = false;
   bool _roundStatusResyncPending = false;
   bool _countdownsPaused = false;
+  late final ValueNotifier<bool> _progressMotion = ValueNotifier<bool>(
+    !_countdownsPaused,
+  );
   bool _openingDesk = false;
 
   @override
@@ -187,6 +190,7 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _countdownTicker.dispose();
+    _progressMotion.dispose();
     unawaited(_resultSubscription?.cancel());
     unawaited(_socketStatusSubscription?.cancel());
     unawaited(_protocolErrorSubscription?.cancel());
@@ -779,6 +783,8 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
                               final section = LobbyGameTableSection(
                                 desk: _dashboardData(desk),
                                 isTrial: _trial,
+                                progressFor: _deskProgress,
+                                progressMotion: _progressMotion,
                                 onEnter: () {
                                   if (desk.opensTableDetail) {
                                     unawaited(_openGameTableDesk(desk.id));
@@ -934,14 +940,29 @@ class _LobbyPageState extends ConsumerState<LobbyPage>
     }
   }
 
+  double _deskProgress(int deskId) {
+    final clock = _rounds[deskId];
+    if (clock == null) return 0;
+    return clock.progressFractionAt(_monotonicClock.elapsed);
+  }
+
+  void _syncProgressMotion() {
+    final running = !_countdownsPaused;
+    if (_progressMotion.value != running) {
+      _progressMotion.value = running;
+    }
+  }
+
   void _pauseCountdowns() {
     _countdownsPaused = true;
     _countdownTicker.stop();
+    _syncProgressMotion();
   }
 
   void _resumeCountdowns() {
     _countdownsPaused = false;
     _syncCountdownTicker();
+    _syncProgressMotion();
     if (_roundStatusResyncPending) {
       _roundStatusResyncPending = false;
       unawaited(_resynchronizeRoundStatuses());

@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../../core/network/json_numbers.dart';
 import '../../lobby/desk_name.dart';
@@ -104,7 +106,7 @@ class TableSwitchEdgeButton extends StatelessWidget {
                     color: const Color(0xFFF2F5F8),
                     fontSize: buttonWidth * 0.42,
                     fontWeight: FontWeight.w500,
-                    height: 1.28,
+                    height: buttonWidth >= 54.0 ? 1.38 : 1.28,
                   ),
                 ),
               ),
@@ -149,19 +151,27 @@ class DeskListClock {
     required this.status,
     required this.remainingSeconds,
     required this.bettingSeconds,
+    this.progressFraction,
   });
 
   final String? status;
   final int remainingSeconds;
   final int bettingSeconds;
 
-  bool get showsProgress =>
-      status == 'betting' && bettingSeconds > 0 && remainingSeconds > 0;
+  /// Continuous visual fraction. Integer [remainingSeconds] stays the countdown.
+  final double? progressFraction;
 
-  double get progress => countdownProgress(
-    remainingSeconds: remainingSeconds,
-    bettingDuration: bettingSeconds,
-  );
+  bool get showsProgress =>
+      status == 'betting' && bettingSeconds > 0 && progress > 0;
+
+  double get progress {
+    final fraction = progressFraction;
+    if (fraction != null) return fraction.clamp(0.0, 1.0).toDouble();
+    return countdownProgress(
+      remainingSeconds: remainingSeconds,
+      bettingDuration: bettingSeconds,
+    );
+  }
 }
 
 class TableSwitchPanel extends StatefulWidget {
@@ -174,6 +184,7 @@ class TableSwitchPanel extends StatefulWidget {
     required this.clockFor,
     required this.onSelect,
     this.onClose,
+    this.progressMotion,
     this.confirmedBetAmountByDesk = const {},
   });
 
@@ -184,6 +195,10 @@ class TableSwitchPanel extends StatefulWidget {
   final DeskListClock? Function(int deskId) clockFor;
   final ValueChanged<Map<String, dynamic>> onSelect;
   final VoidCallback? onClose;
+
+  /// When false, the Green Progress Bar holds its last painted fraction.
+  /// Pause and offline stop continuous drain this way.
+  final ValueListenable<bool>? progressMotion;
 
   /// Confirmed stake totals. A value above zero draws the ¥ mark.
   final Map<int, num> confirmedBetAmountByDesk;
@@ -243,7 +258,8 @@ class _TableSwitchPanelState extends State<TableSwitchPanel> {
                                 layout: layout,
                                 current: id == widget.currentDeskId,
                                 trial: widget.trial,
-                                clock: widget.clockFor(id),
+                                clockFor: widget.clockFor,
+                                progressMotion: widget.progressMotion,
                                 hasConfirmedBet:
                                     (widget.confirmedBetAmountByDesk[id] ?? 0) >
                                     0,
@@ -383,16 +399,18 @@ class _DeskSwitchCard extends StatelessWidget {
     required this.layout,
     required this.current,
     required this.trial,
-    required this.clock,
+    required this.clockFor,
     required this.hasConfirmedBet,
     required this.onTap,
+    this.progressMotion,
   });
 
   final Map<String, dynamic> desk;
   final TableSwitchListLayout layout;
   final bool current;
   final bool trial;
-  final DeskListClock? clock;
+  final DeskListClock? Function(int deskId) clockFor;
+  final ValueListenable<bool>? progressMotion;
   final bool hasConfirmedBet;
   final VoidCallback onTap;
 
@@ -405,7 +423,6 @@ class _DeskSwitchCard extends StatelessWidget {
         .map((result) => RoadmapResult(key: result.key))
         .toList(growable: false);
     final shuffling = deskIsShuffling(desk);
-    final progress = _progress(clock, desk);
     final width = layout.panelWidth;
     final headerHeight = layout.headerHeight;
     final barHeight = layout.barHeight;
@@ -443,7 +460,7 @@ class _DeskSwitchCard extends StatelessWidget {
                                 style: TextStyle(
                                   color: deskNameColor,
                                   fontSize: fontSize,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w500,
                                   height: 1,
                                 ),
                               ),
@@ -469,7 +486,7 @@ class _DeskSwitchCard extends StatelessWidget {
                             style: TextStyle(
                               color: statisticColor,
                               fontSize: fontSize * 0.92,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: FontWeight.w500,
                               height: 1,
                             ),
                           ),
@@ -482,12 +499,11 @@ class _DeskSwitchCard extends StatelessWidget {
                   height: barHeight,
                   child: ColoredBox(
                     color: const Color(0xFF2B4863),
-                    child: AnimatedFractionallySizedBox(
-                      alignment: Alignment.centerLeft,
-                      widthFactor: progress ?? 0,
-                      duration: const Duration(milliseconds: 950),
-                      curve: Curves.linear,
-                      child: const ColoredBox(color: Color(0xFF00FC97)),
+                    child: _DeskProgressFill(
+                      deskId: id,
+                      clockFor: clockFor,
+                      shuffling: shuffling,
+                      progressMotion: progressMotion,
                     ),
                   ),
                 ),
@@ -556,21 +572,10 @@ class _SwitchRoadPreview extends StatelessWidget {
                     .toDouble();
                 final units =
                     beadColumns + bigColumns + listRoadGapOverBeadCell;
-                final cellFromWidth = units <= 0 ? 0.0 : innerWidth / units;
-                final squareGridHeight = cellFromWidth * beadPlateRows;
-                late final double cellWidth;
-                late final double cellHeight;
-                if (innerHeight > 0 && squareGridHeight > innerHeight) {
-                  // Short board: keep square cells and fit the 6-row grid.
-                  cellHeight = innerHeight / beadPlateRows;
-                  cellWidth = cellHeight;
-                } else {
-                  // Tall board: keep full width and fill the allocated height.
-                  cellWidth = cellFromWidth;
-                  cellHeight = innerHeight > 0
-                      ? innerHeight / beadPlateRows
-                      : cellFromWidth;
-                }
+                final cellWidth = units <= 0 ? 0.0 : innerWidth / units;
+                final cellHeight = innerHeight > 0
+                    ? innerHeight / beadPlateRows
+                    : cellWidth;
                 final title = cellHeight * 0.90;
                 final boardGap = cellWidth * listRoadGapOverBeadCell;
                 final gridHeight = cellHeight * beadPlateRows;
@@ -695,7 +700,12 @@ class _CurrentDeskLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final pin = (constraints.maxHeight * 0.30).clamp(28.0, 52.0);
+        final isTablet =
+            MediaQuery.sizeOf(context).shortestSide >= 600 ||
+            constraints.maxWidth >= tableSwitchTabletPanelWidthBreakpoint;
+        final pin = isTablet
+            ? (constraints.maxHeight * 0.42).clamp(36.0, 72.0)
+            : (constraints.maxHeight * 0.30).clamp(28.0, 52.0);
         return FittedBox(
           fit: BoxFit.scaleDown,
           child: Column(
@@ -713,6 +723,14 @@ class _CurrentDeskLabel extends StatelessWidget {
                   fontSize: pin * 0.38,
                   fontWeight: FontWeight.w700,
                   height: 1.05,
+                  shadows: isTablet
+                      ? const [
+                          Shadow(
+                            color: Color(0xAAFFFFFF),
+                            blurRadius: 1.5,
+                          ),
+                        ]
+                      : null,
                 ),
               ),
             ],
@@ -823,9 +841,102 @@ List<String> _statistics(
   return ['庄:${count('banker')}', '闲:${count('player')}', '和:${count('tie')}'];
 }
 
-double? _progress(DeskListClock? clock, Map<String, dynamic> desk) {
-  if (clock == null || deskIsShuffling(desk)) return null;
-  return clock.showsProgress ? clock.progress : null;
+class _DeskProgressFill extends StatefulWidget {
+  const _DeskProgressFill({
+    required this.deskId,
+    required this.clockFor,
+    required this.shuffling,
+    this.progressMotion,
+  });
+
+  final int deskId;
+  final DeskListClock? Function(int deskId) clockFor;
+  final bool shuffling;
+  final ValueListenable<bool>? progressMotion;
+
+  @override
+  State<_DeskProgressFill> createState() => _DeskProgressFillState();
+}
+
+class _DeskProgressFillState extends State<_DeskProgressFill>
+    with SingleTickerProviderStateMixin {
+  late final Ticker _ticker;
+  late double _progress;
+
+  bool get _motionRunning => widget.progressMotion?.value ?? true;
+
+  @override
+  void initState() {
+    super.initState();
+    _progress = _readProgress();
+    _ticker = createTicker(_onTick);
+    widget.progressMotion?.addListener(_onMotionChanged);
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DeskProgressFill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.progressMotion != widget.progressMotion) {
+      oldWidget.progressMotion?.removeListener(_onMotionChanged);
+      widget.progressMotion?.addListener(_onMotionChanged);
+    }
+    // Parent rebuilds snap immediately: first paint after a desk change,
+    // new round, timer correction, or an incidental offline rebuild.
+    _progress = _readProgress();
+    _syncTicker();
+  }
+
+  @override
+  void dispose() {
+    widget.progressMotion?.removeListener(_onMotionChanged);
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  void _onMotionChanged() {
+    if (!mounted) return;
+    if (_motionRunning) {
+      setState(() => _progress = _readProgress());
+    }
+    _syncTicker();
+  }
+
+  void _onTick(Duration _) {
+    if (!_motionRunning) return;
+    final next = _readProgress();
+    if (next == _progress) {
+      if (next <= 0) _ticker.stop();
+      return;
+    }
+    setState(() => _progress = next);
+    if (next <= 0) _ticker.stop();
+  }
+
+  void _syncTicker() {
+    final shouldRun = _motionRunning && _progress > 0;
+    if (shouldRun) {
+      if (!_ticker.isActive) _ticker.start();
+    } else if (_ticker.isActive) {
+      _ticker.stop();
+    }
+  }
+
+  double _readProgress() {
+    if (widget.shuffling) return 0;
+    final clock = widget.clockFor(widget.deskId);
+    if (clock == null || !clock.showsProgress) return 0;
+    return clock.progress;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FractionallySizedBox(
+      alignment: Alignment.centerLeft,
+      widthFactor: _progress,
+      child: const ColoredBox(color: Color(0xFF00FC97)),
+    );
+  }
 }
 
 List<LobbyRoundResult> _results(Map<String, dynamic> desk) {

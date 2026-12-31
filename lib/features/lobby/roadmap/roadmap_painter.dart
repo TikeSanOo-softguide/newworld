@@ -24,7 +24,9 @@ class RoadmapGridView extends StatelessWidget {
     this.markerScale = 1,
     this.ovalMarkers = false,
     this.subcellGrid = false,
+    this.visibleSubColumns,
     this.reservedTrailingColumns = 0,
+    this.ungriddedTrailingSubColumns = 0,
     this.guessPulse = 0,
   });
 
@@ -55,7 +57,9 @@ class RoadmapGridView extends StatelessWidget {
   /// markers already sit in those halves. Detail page 3 uses this so the
   /// empty board matches the fine reference grid. The list board does not.
   final bool subcellGrid;
+  final int? visibleSubColumns;
   final int reservedTrailingColumns;
+  final int? ungriddedTrailingSubColumns;
   final double guessPulse;
 
   int get _visualRows =>
@@ -70,6 +74,34 @@ class RoadmapGridView extends StatelessWidget {
     final defaultHeight = cellHeight * _visualRows;
     return LayoutBuilder(
       builder: (context, constraints) {
+        final subColumnLimit = visibleSubColumns;
+        if (subColumnLimit != null) {
+          final viewportWidth = constraints.hasBoundedWidth
+              ? constraints.maxWidth
+              : (subcellGrid ? cellWidth / 2 : cellWidth) * subColumnLimit;
+          final subCellWidth = viewportWidth / subColumnLimit;
+          final displayCellWidth = subcellGrid
+              ? subCellWidth * 2
+              : subCellWidth;
+          final displayCellHeight = heightOverWidth != null
+              ? displayCellWidth * heightOverWidth!
+              : (squareCells ? displayCellWidth : cellHeight);
+          final displayHeight = displayCellHeight * _visualRows;
+          final displayGrid = _slidingWindowSubGrid(grid, subColumnLimit);
+          return SizedBox(
+            width: viewportWidth,
+            height: displayHeight,
+            child: _gridPaint(
+              displayCellWidth,
+              displayGrid: displayGrid,
+              visualRows: _visualRows,
+              height: displayHeight,
+              paintCellHeight: displayCellHeight,
+              paintWidth: viewportWidth,
+            ),
+          );
+        }
+
         final columnLimit = visibleColumns;
         if (columnLimit == null) {
           final contentWidth = math.max(
@@ -113,6 +145,43 @@ class RoadmapGridView extends StatelessWidget {
     );
   }
 
+  RoadmapGrid _slidingWindowSubGrid(RoadmapGrid source, int subColumnLimit) {
+    final subdivisions = subcellGrid ? 2 : 1;
+    var dataSubColCount = 0;
+    for (final position in source.markers.keys) {
+      final subColIndex = position.col * subdivisions + position.subCol;
+      dataSubColCount = math.max(dataSubColCount, subColIndex + 1);
+    }
+
+    final effectiveSubLimit = math.max(
+      1,
+      subColumnLimit - reservedTrailingColumns,
+    );
+    final firstVisibleSubCol = math.max(0, dataSubColCount - effectiveSubLimit);
+    final visibleMarkers = <RoadmapPosition, RoadmapMarker>{};
+    for (final entry in source.markers.entries) {
+      final subColIndex = entry.key.col * subdivisions + entry.key.subCol;
+      if (subColIndex < firstVisibleSubCol ||
+          subColIndex >= firstVisibleSubCol + effectiveSubLimit) {
+        continue;
+      }
+      final shifted = subColIndex - firstVisibleSubCol;
+      visibleMarkers[RoadmapPosition(
+            col: shifted ~/ subdivisions,
+            row: entry.key.row,
+            subCol: shifted % subdivisions,
+          )] =
+          entry.value;
+    }
+
+    return RoadmapGrid(
+      type: source.type,
+      rowCount: source.rowCount,
+      columnCount: (subColumnLimit + subdivisions - 1) ~/ subdivisions,
+      markers: visibleMarkers,
+    );
+  }
+
   RoadmapGrid _slidingWindowGrid(RoadmapGrid source, int columnLimit) {
     var dataColumnCount = 0;
     for (final position in source.markers.keys) {
@@ -149,6 +218,7 @@ class RoadmapGridView extends StatelessWidget {
     int? visualRows,
     double? height,
     double? paintCellHeight,
+    double? paintWidth,
   }) {
     final gridPainter = RoadmapGridPainter(
       grid: displayGrid ?? grid,
@@ -162,6 +232,8 @@ class RoadmapGridView extends StatelessWidget {
       markerScale: markerScale,
       ovalMarkers: ovalMarkers,
       subcellGrid: subcellGrid,
+      visibleSubColumns: visibleSubColumns,
+      ungriddedTrailingSubColumns: ungriddedTrailingSubColumns,
       guessPulse: guessPulse,
     );
     if (displayGrid == null) {
@@ -172,7 +244,7 @@ class RoadmapGridView extends StatelessWidget {
       );
     }
     return CustomPaint(
-      size: Size(width * displayGrid.columnCount, height!),
+      size: Size(paintWidth ?? width * displayGrid.columnCount, height!),
       painter: gridPainter,
       isComplex: true,
       willChange: false,
@@ -193,6 +265,8 @@ class RoadmapGridPainter extends CustomPainter {
     this.markerScale = 1,
     this.ovalMarkers = false,
     this.subcellGrid = false,
+    this.visibleSubColumns,
+    this.ungriddedTrailingSubColumns = 0,
     this.guessPulse = 0,
   });
 
@@ -207,6 +281,8 @@ class RoadmapGridPainter extends CustomPainter {
   final double markerScale;
   final bool ovalMarkers;
   final bool subcellGrid;
+  final int? visibleSubColumns;
+  final int? ungriddedTrailingSubColumns;
   final double guessPulse;
 
   @override
@@ -229,19 +305,27 @@ class RoadmapGridPainter extends CustomPainter {
       ..color = gridLineColor
       ..strokeWidth = gridLineWidth;
     final subdivisions = subcellGrid ? 2 : 1;
-    final columnLines = grid.columnCount * subdivisions;
+    final trailingSubColumns = ungriddedTrailingSubColumns ?? 0;
+    final columnLines = visibleSubColumns ?? grid.columnCount * subdivisions;
+    final drawnColumnLines = math.max(
+      0,
+      columnLines - trailingSubColumns,
+    );
     final rowLines = visualRows * subdivisions;
     final columnStep = cellWidth / subdivisions;
     final rowStep = cellHeight / subdivisions;
 
     final halfStroke = gridLineWidth / 2;
-    for (var col = 0; col <= columnLines; col++) {
+    final gridRight = trailingSubColumns > 0
+        ? (drawnColumnLines * columnStep).clamp(halfStroke, size.width)
+        : size.width;
+    for (var col = 0; col <= drawnColumnLines; col++) {
       final x = (col * columnStep).clamp(halfStroke, size.width - halfStroke);
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), linePaint);
     }
     for (var row = 0; row <= rowLines; row++) {
       final y = (row * rowStep).clamp(halfStroke, size.height - halfStroke);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), linePaint);
+      canvas.drawLine(Offset(0, y), Offset(gridRight, y), linePaint);
     }
   }
 
@@ -542,5 +626,7 @@ class RoadmapGridPainter extends CustomPainter {
       oldDelegate.markerScale != markerScale ||
       oldDelegate.ovalMarkers != ovalMarkers ||
       oldDelegate.subcellGrid != subcellGrid ||
+      oldDelegate.visibleSubColumns != visibleSubColumns ||
+      oldDelegate.ungriddedTrailingSubColumns != ungriddedTrailingSubColumns ||
       oldDelegate.guessPulse != guessPulse;
 }

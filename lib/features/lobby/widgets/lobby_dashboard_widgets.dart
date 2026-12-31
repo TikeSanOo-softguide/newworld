@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../desk_name.dart';
@@ -494,11 +496,15 @@ class LobbyGameTableSection extends StatelessWidget {
     required this.desk,
     required this.isTrial,
     required this.onEnter,
+    this.progressFor,
+    this.progressMotion,
   });
 
   final LobbyDeskDashboardData desk;
   final bool isTrial;
   final VoidCallback onEnter;
+  final double Function(int deskId)? progressFor;
+  final ValueListenable<bool>? progressMotion;
 
   @override
   Widget build(BuildContext context) {
@@ -583,9 +589,12 @@ class LobbyGameTableSection extends StatelessWidget {
                   ),
                 ),
                 _BettingProgressBar(
-                  progress: _bettingFill(desk),
+                  deskId: desk.id,
+                  fallbackProgress: _bettingFill(desk),
                   betting: desk.status == 'betting',
                   height: progressHeight,
+                  progressFor: progressFor,
+                  progressMotion: progressMotion,
                 ),
                 Padding(
                   padding: const EdgeInsets.only(right: 3),
@@ -771,16 +780,105 @@ double _bettingFill(LobbyDeskDashboardData desk) {
   );
 }
 
-class _BettingProgressBar extends StatelessWidget {
+class _BettingProgressBar extends StatefulWidget {
   const _BettingProgressBar({
-    required this.progress,
+    required this.deskId,
+    required this.fallbackProgress,
     required this.betting,
     required this.height,
+    this.progressFor,
+    this.progressMotion,
   });
 
-  final double progress;
+  final int deskId;
+  final double fallbackProgress;
   final bool betting;
   final double height;
+  final double Function(int deskId)? progressFor;
+  final ValueListenable<bool>? progressMotion;
+
+  @override
+  State<_BettingProgressBar> createState() => _BettingProgressBarState();
+}
+
+class _BettingProgressBarState extends State<_BettingProgressBar>
+    with SingleTickerProviderStateMixin {
+  late final Ticker _ticker;
+  late double _progress;
+
+  bool get _motionRunning => widget.progressMotion?.value ?? true;
+
+  @override
+  void initState() {
+    super.initState();
+    _progress = _readProgress();
+    _ticker = createTicker(_onTick);
+    widget.progressMotion?.addListener(_onMotionChanged);
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant _BettingProgressBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.progressMotion != widget.progressMotion) {
+      oldWidget.progressMotion?.removeListener(_onMotionChanged);
+      widget.progressMotion?.addListener(_onMotionChanged);
+    }
+    // Snap immediately on desk change, new round, timer correction, or status change.
+    _progress = _readProgress();
+    _syncTicker();
+  }
+
+  @override
+  void dispose() {
+    widget.progressMotion?.removeListener(_onMotionChanged);
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  void _onMotionChanged() {
+    if (!mounted) return;
+    if (_motionRunning) {
+      setState(() => _progress = _readProgress());
+    }
+    _syncTicker();
+  }
+
+  void _onTick(Duration _) {
+    if (!_motionRunning || !widget.betting) {
+      _ticker.stop();
+      return;
+    }
+    final next = _readProgress();
+    if (next == _progress) {
+      if (next <= 0) _ticker.stop();
+      return;
+    }
+    setState(() => _progress = next);
+    if (next <= 0) _ticker.stop();
+  }
+
+  void _syncTicker() {
+    final shouldRun =
+        widget.progressFor != null &&
+        widget.betting &&
+        _motionRunning &&
+        _progress > 0;
+    if (shouldRun) {
+      if (!_ticker.isActive) _ticker.start();
+    } else if (_ticker.isActive) {
+      _ticker.stop();
+    }
+  }
+
+  double _readProgress() {
+    if (!widget.betting) return 0;
+    final reader = widget.progressFor;
+    if (reader != null) {
+      return reader(widget.deskId).clamp(0.0, 1.0).toDouble();
+    }
+    return widget.fallbackProgress.clamp(0.0, 1.0).toDouble();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -788,18 +886,15 @@ class _BettingProgressBar extends StatelessWidget {
       label: '下注进度',
       child: SizedBox(
         key: const Key('betting-progress'),
-        height: height,
+        height: widget.height,
         child: ColoredBox(
           color: const Color(0xFF12352C),
-          child: AnimatedFractionallySizedBox(
-            key: ValueKey(betting),
+          child: FractionallySizedBox(
             alignment: Alignment.centerLeft,
-            widthFactor: progress.clamp(0.0, 1.0),
-            duration: const Duration(milliseconds: 950),
-            curve: Curves.linear,
+            widthFactor: _progress,
             child: ColoredBox(
               key: const Key('betting-progress-fill'),
-              color: betting
+              color: widget.betting
                   ? const Color(0xFF00E6A7)
                   : const Color(0xFF12352C),
             ),
